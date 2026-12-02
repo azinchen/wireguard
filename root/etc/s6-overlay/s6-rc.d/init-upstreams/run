@@ -66,13 +66,20 @@ done < "$peers_state"
 # ListenPort, MTU; [Peer] PublicKey, PresharedKey, Endpoint, AllowedIPs,
 # PersistentKeepalive. DNS/Table/hooks are ignored (logged): we route by
 # policy and never execute commands from a downloaded file.
-conf_get() { # $1 = file, $2 = section, $3 = key -> value (first match)
-    awk -v s="[$2]" -v k="$3" '
-        /^[[:space:]]*\[/ { sec = $0; gsub(/[[:space:]]/, "", sec); next }
-        sec == s {
-            line = $0; sub(/#.*/, "", line)
-            if (match(line, "^[[:space:]]*" k "[[:space:]]*=")) {
-                v = substr(line, RLENGTH + 1); gsub(/^[[:space:]]+|[[:space:]]+$/, "", v); print v; exit } }' "$1"
+# An upstream address inside our own peer subnet (typically a cascade of two
+# nodes left on the same subnet): equal to the server address it can never
+# work; otherwise it works, but nothing behind the upstream in that range is
+# reachable and the two nodes number their peers from the same pool. Peer
+# address collisions are refused by peers_normalize.
+check_overlap() { # $1 = name, $2 = file, $3 = address (CIDR), $4 = our subnet, $5 = server address, $6 = variable name
+    _ip="$(printf '%s' "${3%/*}" | tr 'A-F' 'a-f')"
+    [ "$_ip" = "$(printf '%s' "$5" | tr 'A-F' 'a-f')" ] && fatal "upstream $2: Address $_ip is this node's own address on $wg_if. Use a different $6 on one of the two nodes"
+    case "$_ip" in
+        *:*) _p6="$(ip6_prefix_text "$4" | tr 'A-F' 'a-f')" || return 0
+             case "$_ip" in "${_p6%:}"*) ;; *) return 0 ;; esac ;;
+        *)   ip4_in_cidr "$_ip" "$4" || return 0 ;;
+    esac
+    log_error "[$SCRIPT_NAME] ERROR: upstream '$1': Address $_ip lies inside this node's $6 ($4). Give the two nodes different subnets; a peer on that address would get no traffic"
 }
 if [ -d "$upstreams_dir" ]; then
     for f in "$upstreams_dir"/*.conf; do
@@ -100,6 +107,8 @@ if [ -d "$upstreams_dir" ]; then
             if is_cidr4 "$a"; then a4="${a4:-$a}"; elif is_cidr6 "$a"; then a6="${a6:-$a}"; fi
         done
         [ -n "$a4" ] || [ -n "$a6" ] || fatal "upstream $f: [Interface] Address missing"
+        [ -z "$a4" ] || check_overlap "$name" "$f" "$a4" "$vpn_subnet" "$(server_addr4)" VPN_SUBNET
+        [ -z "$a6" ] || check_overlap "$name" "$f" "$a6" "$ipv6_subnet" "$(server_addr6)" IPV6_SUBNET
         r4=no; r6=no
         for a in $(printf '%s' "$allowed" | tr ',' ' '); do
             is_cidr4 "$a" && [ -n "$a4" ] && r4=yes

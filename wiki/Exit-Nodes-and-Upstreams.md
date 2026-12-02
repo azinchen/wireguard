@@ -77,11 +77,14 @@ To send this node's traffic through **another container of this image**, define 
 
 ```bash
 # on node B (the exit)
+VPN_SUBNET=10.20.0.0/24 # not the subnet node A uses (see below)
 PEERS=gate-a            # B assigns gate-a an address and generates gate-a.conf
 docker exec wireguard-b peer-conf gate-a > a/upstreams/b.conf
 # on node A: peers.conf
 alice  gw=b             # alice -> A -> B -> internet
 ```
+
+The two nodes need **different subnets** (`VPN_SUBNET`, and `IPV6_SUBNET` when IPv6 is routed). B's address for `gate-a` becomes a local address on node A; left on the same subnet, it is the very address A gives its first peer, and that peer's replies would end at A. Node A refuses to start (and `wg-reload` refuses the change) when a peer's address equals an upstream's `Address`, never allocates such an address to a new peer, and logs an error when an upstream `Address` merely lies inside its own subnet.
 
 The direction matters: the **exit side defines the peer** (so it forwards and NATs for it), the **entry side consumes the config as an upstream**. An `exit=true` node on A is the other shape — for a device that *terminates* A's exit traffic (a router with its own NAT), not for another instance of this image.
 

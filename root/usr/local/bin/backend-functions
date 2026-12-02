@@ -459,6 +459,36 @@ exit_local_keys_ensure() {
 # peers no longer defined, so nobody is ever renumbered) and every pinned one.
 # IPv6 is derived from the IPv4 host offset (<prefix>::<offset>) unless pinned.
 
+# First value of a key in a section of a wg-quick-style file
+conf_get() { # $1 = file, $2 = section, $3 = key -> value (first match)
+    awk -v s="[$2]" -v k="$3" '
+        /^[[:space:]]*\[/ { sec = $0; gsub(/[[:space:]]/, "", sec); next }
+        sec == s {
+            line = $0; sub(/#.*/, "", line)
+            if (match(line, "^[[:space:]]*" k "[[:space:]]*=")) {
+                v = substr(line, RLENGTH + 1); gsub(/^[[:space:]]+|[[:space:]]+$/, "", v); print v; exit } }' "$1"
+}
+
+# Addresses the upstream confs put on this node's wg-<name> interfaces, one
+# "name ip" line each (prefix length dropped, IPv6 lower-cased). They are
+# local addresses here: a peer with the same address would never get its
+# replies (see upstream_addr_owner).
+upstream_addrs() {
+    [ -d "$upstreams_dir" ] || return 0
+    for _uf in "$upstreams_dir"/*.conf; do
+        [ -f "$_uf" ] || continue
+        _un="${_uf##*/}"; _un="${_un%.conf}"
+        for _ua in $(conf_get "$_uf" Interface Address | tr ',' ' '); do
+            printf '%s %s\n' "$_un" "$(printf '%s' "${_ua%/*}" | tr 'A-F' 'a-f')"
+        done
+    done
+}
+
+# Name of the upstream whose interface address is $1 (list in $2); fails when none
+upstream_addr_owner() {
+    printf '%s\n' "$2" | awk -v ip="$(printf '%s' "$1" | tr 'A-F' 'a-f')" '$2 == ip { print $1; f = 1; exit } END { exit !f }'
+}
+
 alloc_used_v4() { # $1 = address file basename (address|local.address); prints used IPv4s
     for _f in "$peers_dir"/*/"$1"; do
         [ -f "$_f" ] && awk 'NF { print $1 }' "$_f"
@@ -513,7 +543,9 @@ peers_normalize() {
     # pin that appears later in the file)
     _pn_raw="$(peers_raw)"
     _pn_pins4="$(printf '%s\n' "$_pn_raw" | while IFS= read -r _l; do peer_opt "$_l" ip; done | sed '/^$/d')"
-    _pn_used4="$(printf '%s\n%s\n' "$_pn_used4" "$_pn_pins4" | sed '/^$/d')"
+    # Upstream interface addresses are never handed to a peer
+    _pn_upaddrs="$(upstream_addrs)"
+    _pn_used4="$(printf '%s\n%s\n%s\n' "$_pn_used4" "$_pn_pins4" "$(printf '%s\n' "$_pn_upaddrs" | awk '$2 !~ /:/ { print $2 }')" | sed '/^$/d')"
 
     printf '%s\n' "$_pn_raw" | while IFS= read -r _line; do
         [ -n "$_line" ] || continue
@@ -609,6 +641,16 @@ peers_normalize() {
             _ip6="$_persisted6"
         else
             _ip6="$(alloc_v6_for "$_ip" "$_sub4" "$_sub6" 2>/dev/null)" || _ip6=""
+        fi
+        # An address that is also local on an upstream interface never works:
+        # the replies are delivered to this node instead of the peer
+        _upown=""
+        for _a in $_ip $_ip6; do
+            _upown="$(upstream_addr_owner "$_a" "$_pn_upaddrs")" && { _upa="$_a"; break; }
+        done
+        if [ -n "$_upown" ]; then
+            log_error "[PEERS] peer '$_name': address $_upa is also this node's address on upstream '$_upown' ($upstreams_dir/$_upown.conf). Give the two nodes different subnets (VPN_SUBNET / IPV6_SUBNET), or move the peer with ip= / ip6="
+            echo BAD >> "$_pn_tmp.bad"; continue
         fi
         if [ "$_ip $_ip6" != "$_persisted $_persisted6" ]; then
             mkdir -p "$_d"
