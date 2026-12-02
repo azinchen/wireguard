@@ -25,7 +25,7 @@ init-env ─► init-nat ─► init-upstreams ─► init-vpngw ─► svc-wire
 | Service | Does |
 |---|---|
 | **init-env** | validates every variable; IPv6 availability; generates the server keypair; parses `PEERS` + `peers.conf` into normalized records (`/run/wireguard/peers.def`), generating keys and allocating/persisting addresses and exit-node ports; writes device configs + QR; in sidecar mode saves Docker's `resolv.conf` and rewrites it to `DNS`. |
-| **init-nat** | forwarding sysctls; `table inet wg`: forward chain (policy drop; `wg0 → WAN`, `wg0 → wg-*`, `wg0 → gateway egress interfaces`, return traffic, `wg0 → wg0`, sidecar clients) and masquerade (`VPN_SUBNET` on the WAN and gateway interfaces, everything entering a `wg-*` tunnel); `inet wg_mss` (MSS clamp); `inet wg_ttl` (`TTL_SET`). |
+| **init-nat** | forwarding sysctls; `table inet wg`: forward chain (policy drop; `wg0 → WAN`, `wg0 → wg-*`, `wg0 → gateway egress interfaces`, return traffic, `wg0 → wg0`, sidecar clients) and masquerade (`VPN_SUBNET` on the WAN and gateway interfaces, `IPV6_SUBNET` on gateway interfaces and with `IPV6_NAT=1` on the WAN, everything entering a `wg-*` tunnel); `inet wg_mss` (MSS clamp); `inet wg_ttl` (`TTL_SET`). |
 | **init-upstreams** | brings up `wg-<name>` for every exit node (config generated from the record) and every `UPSTREAMS_DIR/*.conf` (sanitised); resolves `Endpoint` hostnames; records each interface's families in `/run/wireguard/ifaces/`. |
 | **init-vpngw** | named gateways → routing tables (`default via <ip>` or `default dev wg-<name>`); peer map; subnet default; `LOCAL_GATEWAY` rule; kill switch `inet wg_gw`; per-peer policy rules and set membership. State in `/run/wireguard/vpngw/`. |
 | **svc-wireguard** | creates `wg0` (`ip link add` + `wg setconf`), adds the server address and `allowed=` routes, then blocks; `SIGHUP` → `wg-reload`; `finish` removes `wg0`. |
@@ -46,7 +46,7 @@ Source policy routing keyed on peer addresses (static, so installed at boot and 
 - rule prio `1100`: `iif lo lookup <table>` for `LOCAL_GATEWAY`
 - tables `101, 102, …`: one per named gateway, `default via <next-hop>` or `default dev wg-<name>`
 
-Kill switch `inet wg_gw` (forward hook, priority −10): per-gateway guards (next-hop guard or interface guard), `direct`/`block` sets, the subnet default guard; in sidecar mode also `output`/`input` chains with policy drop.
+Kill switch `inet wg_gw` (forward hook, priority −10): per-gateway guards (next-hop guard or interface guard), `direct`/`block` sets, the subnet default guard; in sidecar mode also `output`/`input` chains with policy drop. A `postrouting` NAT chain masquerades `IPV6_SUBNET` sources heading to an IP next-hop gateway on `WAN_IF` (selected by the same per-gateway sets, so `direct` peers stay under `IPV6_NAT`).
 
 ## Filesystem map
 

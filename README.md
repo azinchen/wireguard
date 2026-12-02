@@ -121,7 +121,7 @@ Grouped by feature; every variable is one line here — the **[Configuration Ref
 | Variable | Default | Description |
 |---|---|---|
 | `IPV6_FORWARD` | `1` | Enable IPv6 forwarding inside the container. |
-| `IPV6_NAT` | `0` | NAT66 for `IPV6_SUBNET`; peers only get an IPv6 address when IPv6 is actually routed. |
+| `IPV6_NAT` | `0` | NAT66 for `IPV6_SUBNET` leaving directly; IPv6 toward a gateway is always masqueraded. Peers only get an IPv6 address when IPv6 is actually routed. |
 | `IPV6_SUBNET` | `fda9:…::/64` | ULA peer subnet (`<prefix>::/64`). |
 
 ### Gateway mode — [details][wiki-gateway]

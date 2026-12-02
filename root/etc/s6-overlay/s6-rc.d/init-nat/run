@@ -87,7 +87,9 @@ for dev in $gw_ifs; do
     nat_rules="$nat_rules
         ip saddr $vpn_subnet oifname \"$dev\" masquerade
         ip saddr @gw_clients4 oifname \"$dev\" masquerade"
-    [ "$ipv6_nat" = "1" ] && nat_rules="$nat_rules
+    # Both families: the gateway needs no route back to our subnets. IPv6
+    # toward a gateway on WAN_IF itself is masqueraded in inet wg_gw.
+    nat_rules="$nat_rules
         ip6 saddr $ipv6_subnet oifname \"$dev\" masquerade"
 done
 # Everything entering a tunnel interface is masqueraded onto its address, so

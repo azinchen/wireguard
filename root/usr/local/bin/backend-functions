@@ -1133,15 +1133,16 @@ vpngw_killswitch_sets() {
 }
 
 # Guard for one gateway family: traffic from @set may leave only toward its
-# next-hop (IP gateways: via WAN_IF with that next-hop) or only via its
-# tunnel interface (dev gateways). $1 = set, $2 = ip|ip6, $3 = gw token
+# next-hop (IP gateways: off wg0 only with that next-hop, whichever interface
+# the gateway sits on) or only via its tunnel interface (dev gateways).
+# $1 = set, $2 = ip|ip6, $3 = gw token
 vpngw_guard_rules() {
     if gw_is_dev "$3"; then
         printf '%s saddr @%s oifname != { "%s", "%s" } drop\n' "$2" "$1" "$(gw_dev_of "$3")" "$wg_if"
         printf '%s saddr @%s oifname "%s" accept\n' "$2" "$1" "$(gw_dev_of "$3")"
     else
-        printf '%s saddr @%s oifname "%s" rt %s nexthop != %s drop\n' "$2" "$1" "$wan_if" "$2" "$3"
-        printf '%s saddr @%s oifname "%s" accept\n' "$2" "$1" "$wan_if"
+        printf '%s saddr @%s oifname != "%s" rt %s nexthop != %s drop\n' "$2" "$1" "$wg_if" "$2" "$3"
+        printf '%s saddr @%s oifname != "%s" accept\n' "$2" "$1" "$wg_if"
     fi
 }
 
@@ -1174,6 +1175,32 @@ vpngw_killswitch_rules() {
         -|block) printf 'meta nfproto ipv6 iifname "%s" reject with icmpv6 type admin-prohibited\n' "$wg_if" ;;
         dev:*)   printf 'iifname "%s" ip6 saddr %s oifname != { "%s", "%s" } drop\n' "$wg_if" "$ipv6_subnet" "$(gw_dev_of "$_sub6")" "$wg_if" ;;
         *)       printf 'ip6 saddr %s oifname "%s" rt ip6 nexthop != %s drop\n' "$ipv6_subnet" "$wan_if" "$_sub6" ;;
+    esac
+}
+
+# NAT66 toward IP next-hop gateways on WAN_IF, as IPv4 is masqueraded there
+# (inet wg): the gateway then needs no route back to IPV6_SUBNET. Selected by
+# source set, not by next-hop, so a re-resolved gateway needs no rebuild; the
+# forward guards already pin these sources to their next-hop. Direct peers
+# are left to IPV6_NAT; tunnels (dev gateways) to GATEWAY_NAT6.
+vpngw_nat6_rules() {
+    _sub6="-"
+    if [ -f "$vpngw_state_dir/subnet" ]; then
+        read -r _sub4 _sub6 < "$vpngw_state_dir/subnet" || true
+        [ -n "$_sub6" ] || _sub6="-"
+    fi
+    printf 'ip6 saddr @direct_v6 accept\n'
+    if [ -f "$vpngw_state_dir/gateways" ]; then
+        while read -r _name _tbl _g4 _g6; do
+            [ -n "$_name" ] || continue
+            [ "$_g6" = "block" ] && continue
+            gw_is_dev "$_g6" && continue
+            printf 'ip6 saddr @gw_%s_v6 oifname "%s" masquerade\n' "$_name" "$wan_if"
+        done < "$vpngw_state_dir/gateways"
+    fi
+    case "$_sub6" in
+        -|block|direct|dev:*) : ;;
+        *) printf 'ip6 saddr %s oifname "%s" masquerade\n' "$ipv6_subnet" "$wan_if" ;;
     esac
 }
 
@@ -1218,6 +1245,7 @@ EOT
 vpngw_load_killswitch() {
     _sets="$(vpngw_killswitch_sets)"
     _rules="$(vpngw_killswitch_rules)"
+    _nat6="$(vpngw_nat6_rules)"
     nft delete table inet wg_gw 2>/dev/null || true
     nft -f - <<EOT || return 1
 table inet wg_gw {
@@ -1225,6 +1253,10 @@ $(printf '%s' "$_sets" | awk 'NF { print "    " $0 }')
     chain forward {
         type filter hook forward priority -10; policy accept;
 $(printf '%s' "$_rules" | awk 'NF { print "        " $0 }')
+    }
+    chain postrouting {
+        type nat hook postrouting priority 90; policy accept;
+$(printf '%s' "$_nat6" | awk 'NF { print "        " $0 }')
     }
 $(vpngw_local_chains)
 }

@@ -41,7 +41,7 @@ Everything you configure at the container level. Defaults are the in-image defau
 | Variable | Default | Description |
 |---|---|---|
 | `IPV6_FORWARD` | `1` | Enable the IPv6 forwarding sysctl. |
-| `IPV6_NAT` | `0` | NAT66 for `IPV6_SUBNET` out `WAN_IF`. |
+| `IPV6_NAT` | `0` | NAT66 for `IPV6_SUBNET` leaving directly out `WAN_IF`. IPv6 sent to a next-hop gateway is always masqueraded, like IPv4. |
 | `IPV6_SUBNET` | `fda9:4efe:7e3b:03ea::/64` | ULA peer subnet, written as `<prefix>::/N` (N ≤ 64); the server is `::1`, peers get `::<IPv4 host number>`. Peers receive an IPv6 address only when IPv6 is routed (`IPV6_NAT=1` or a gateway with IPv6). |
 
 ## Gateway mode
@@ -51,7 +51,7 @@ Everything you configure at the container level. Defaults are the in-image defau
 | `VPN_GATEWAY` | _(unset)_ | Default IPv4 exit for **unmapped** peers: an IP or DNS name (next-hop on a Docker network, kill switch added), `direct`/unset (ISP), `block`, or `wg:<name>` (an exit node / upstream). |
 | `VPN_GATEWAY6` | _(unset)_ | Default IPv6 exit for unmapped peers: IP / DNS name, `direct`, `block`, `wg:<name>`. Unset = `block` as soon as any gateway is configured (no leak), otherwise plain IPv6. |
 | `VPN_GATEWAYS` | _(unset)_ | Named gateways `name=addr,…`; `addr` is an IP, a DNS name, `block`, `wg` (= `wg:<name>`) or `wg:<other>`. Names: letters, digits, `_`, `-`. Exit nodes and upstreams are gateways of their own name automatically. |
-| `VPN_GATEWAYS6` | _(unset)_ | Optional IPv6 per gateway name. A gateway without IPv6 blocks its peers' IPv6. |
+| `VPN_GATEWAYS6` | _(unset)_ | Optional IPv6 per gateway name. A gateway without IPv6 blocks its peers' IPv6. Peers are masqueraded onto this container's IPv6 address toward the gateway; `IPV6_NAT` is not needed. |
 | `VPN_GATEWAYS_FILE` | _(unset)_ | `name ipv4 [ipv6]` lines, `#` comments; merged per field with the variables, file wins. |
 | `VPN_GATEWAYS_RESOLVE_INTERVAL` | `0` | Seconds between re-resolving DNS-named gateways **and** dial-out tunnel endpoints (`0` = off), as in ocserv-server. A moved address is re-routed / re-set in place; a name that fails to resolve keeps its last address. `vpngw-gw-resolve` forces one pass. Independent of this, DNS-named endpoints are always re-resolved when their handshake goes stale (`UPSTREAM_HANDSHAKE_TIMEOUT`). |
 | `VPN_PEER_GATEWAY` | _(unset)_ | Peer → gateway map `alice=nl,bob=direct`. The `gw=` option in the peers file wins; unmapped peers follow `VPN_GATEWAY`. |
