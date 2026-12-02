@@ -872,7 +872,7 @@ peer_client_conf() {
         echo "Endpoint = $(server_endpoint_for "$listen_port")"
         echo "AllowedIPs = $(plus_list "$(peer_opt "$1" routes)")"
         _ka="$(peer_opt "$1" keepalive)"
-        [ "$_ka" != "0" ] && echo "PersistentKeepalive = $_ka"
+        if [ "$_ka" != "0" ]; then echo "PersistentKeepalive = $_ka"; fi
     fi
 }
 
