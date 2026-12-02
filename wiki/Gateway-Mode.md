@@ -68,7 +68,7 @@ The policy routes already force peer traffic to its exit; `table inet wg_gw` mak
 
 | Gateway kind | Guard |
 |---|---|
-| next-hop IP | `ip saddr @gw_nl_v4 oifname "eth0" rt ip nexthop != 172.28.0.2 drop` — may leave the WAN only toward that next-hop |
+| next-hop IP | `ip saddr @gw_nl_v4 oifname != "wg0" rt ip nexthop != 172.28.0.2 drop` — may leave `wg0` only toward that next-hop |
 | WireGuard upstream / exit node | `ip saddr @gw_home_v4 oifname != { "wg-home", "wg0" } drop` — may leave only through its own tunnel (or to other peers) |
 | blocked family | `reject with icmp admin-prohibited` — fails fast, the device falls back to the other family |
 | subnet default | the same guard for the whole `VPN_SUBNET` |
@@ -83,7 +83,7 @@ The forward chain of `table inet wg` is policy **drop** as well; only `wg0 → W
 
 ## Upstream requirements
 
-A next-hop gateway must forward this container's Docker-network address out its tunnel: peers are **masqueraded** onto this container's address before they reach the gateway, so it needs no route back to `VPN_SUBNET`. With nordvpn / nordvpn-wg that is `FORWARD_FROM=<docker network subnet>`; with ocserv-server, nothing — it masquerades too.
+A next-hop gateway must forward this container's Docker-network address out its tunnel: peers are **masqueraded** onto this container's address before they reach the gateway — IPv4 and, with `VPN_GATEWAY6` / `VPN_GATEWAYS6`, IPv6 alike, whatever `IPV6_NAT` says — so it needs no route back to `VPN_SUBNET` or `IPV6_SUBNET`. With nordvpn / nordvpn-wg that is `FORWARD_FROM=<docker network subnet>`; with ocserv-server, nothing — it masquerades too.
 
 ## Verify
 
