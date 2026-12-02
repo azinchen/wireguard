@@ -1,0 +1,52 @@
+name: CI - Live Tests
+
+# Asks the maintainer's own test server to run the live test suite against a commit.
+# Nothing is tested here: the suite needs virtual machines and real tunnels, so it runs
+# on the maintainer's hardware and reports back as the commit status "live-tests/ubuntu".
+#
+# Needs the repository secrets WOODPECKER_URL, WOODPECKER_REPO and WOODPECKER_TOKEN
+# (also under Dependabot secrets, to cover its pull requests). Without them - in a fork,
+# for example - the job does nothing and succeeds.
+#
+# Pull requests from forks are not tested automatically. Keep the trigger as
+# `pull_request`; with `pull_request_target` code from a fork would run with the secrets.
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    types: [ opened, synchronize, reopened ]
+
+permissions: {}
+
+concurrency:
+  group: live-tests-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  trigger:
+    name: 🧪 Request live tests
+    runs-on: ubuntu-latest
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+
+    steps:
+      - name: Ask the test server to test this commit
+        env:
+          WOODPECKER_URL: ${{ secrets.WOODPECKER_URL }}
+          WOODPECKER_REPO: ${{ secrets.WOODPECKER_REPO }}
+          WOODPECKER_TOKEN: ${{ secrets.WOODPECKER_TOKEN }}
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          if [ -z "$WOODPECKER_URL" ] || [ -z "$WOODPECKER_REPO" ] || [ -z "$WOODPECKER_TOKEN" ]; then
+            echo "::notice::Live tests are not set up here (no Woodpecker secrets); nothing started."
+            exit 0
+          fi
+          vars="{\"WG_SHA\":\"$SHA\"${PR:+,\"WG_PR\":\"$PR\"}}"
+          if curl -fsS -m 30 --retry 2 -X POST "$WOODPECKER_URL/api/repos/$WOODPECKER_REPO/pipelines" \
+            -H "Authorization: Bearer $WOODPECKER_TOKEN" -H "Content-Type: application/json" \
+            -d "{\"branch\":\"main\",\"variables\":$vars}" -o /dev/null; then
+            echo "Live tests started for $SHA; the result arrives as the commit status live-tests/ubuntu."
+          else
+            echo "::warning::The live test server did not accept the request; $SHA was not tested."
+          fi
