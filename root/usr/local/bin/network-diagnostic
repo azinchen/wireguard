@@ -248,8 +248,8 @@ done
 echo
 
 section "nftables"
-for t in wg wg_gw wg_mss wg_ttl; do
-    nft list table inet "$t" 2>/dev/null || { [ "$t" = wg_ttl ] || warn "table inet $t missing"; }
+for t in wg wg_gw wg_mss; do
+    nft list table inet "$t" 2>/dev/null || warn "table inet $t missing"
 done
 echo
 hr
