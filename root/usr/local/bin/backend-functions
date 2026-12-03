@@ -1483,7 +1483,10 @@ wg_if_create() { # $1 = name
             log_error "[WG] no kernel WireGuard and /dev/net/tun is missing (add 'devices: - /dev/net/tun' for the wireguard-go fallback)"
             return 1
         fi
-        if WG_PROCESS_FOREGROUND=0 wireguard-go "$1" 2>/dev/null; then
+        # wireguard-go daemonizes by default. WG_PROCESS_FOREGROUND must not be in
+        # its environment at all: any value other than 1 makes every daemonized
+        # child daemonize again, forever, and no wg command ever gets an answer.
+        if env -u WG_PROCESS_FOREGROUND wireguard-go "$1" 2>/dev/null; then
             echo wireguard-go > "$state_dir/backend"
             log "[WG] kernel WireGuard unavailable; $1 runs on wireguard-go (userspace)"
             return 0
