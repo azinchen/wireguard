@@ -194,10 +194,11 @@ if [ -n "$ttl_set" ]; then
         oifname \"wg-*\" ip ttl set $ttl_set"
     [ "$ipv6_forward" = "1" ] && ttl_rules="$ttl_rules
         oifname \"wg-*\" ip6 hoplimit set $ttl_set"
-    nft delete table inet wg_ttl 2>/dev/null || true
+    # A chain of table inet wg, not a table of its own: the rules use that
+    # table's set gw_clients4, and a set cannot be used from another table.
     if ! nft -f - <<EOT
-table inet wg_ttl {
-    chain postrouting {
+table inet wg {
+    chain ttl {
         type filter hook postrouting priority mangle; policy accept;$ttl_rules
     }
 }
