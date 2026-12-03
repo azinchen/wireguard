@@ -1246,8 +1246,22 @@ vpngw_nat6_rules() {
     esac
 }
 
+# LOCAL_GATEWAY that is a next-hop gateway (VPN_GATEWAYS): local traffic leaves
+# on a plain interface, not a tunnel, so the output chain accepts it by the
+# route's next-hop - whichever interface the gateway sits on, and nothing that
+# is routed any other way. Tunnel gateways need no rule here (oifname "wg-*").
+vpngw_local_nexthop_rules() {
+    _ln="$(gw_line "$local_gateway")"
+    [ -n "$_ln" ] || return 0
+    _lg4="$(printf '%s\n' "$_ln" | awk '{ print $3 }')"; _lg6="$(printf '%s\n' "$_ln" | awk '{ print $4 }')"
+    case "${_lg4:-block}" in block|dev:*) ;; *) printf 'rt ip nexthop %s accept\n' "$_lg4" ;; esac
+    case "${_lg6:-block}" in block|dev:*) ;; *) printf 'rt ip6 nexthop %s accept\n' "$_lg6" ;; esac
+}
+
 # Sidecar-mode input/output chains (policy drop). Emitted only when
-# LOCAL_GATEWAY steers local traffic into a tunnel.
+# LOCAL_GATEWAY steers local traffic into a tunnel or toward a next-hop
+# gateway. local_nexthop is a chain of its own so the resolver can rebuild it
+# in place when a DNS-named gateway moves.
 vpngw_local_chains() {
     [ "$local_gateway" != "direct" ] || return 0
     _ports="$listen_port"
@@ -1255,12 +1269,16 @@ vpngw_local_chains() {
         [ -f "$_f" ] && _ports="$_ports, $(cat "$_f")"
     done 2>/dev/null
     cat <<EOT
+    chain local_nexthop {
+$(vpngw_local_nexthop_rules | awk 'NF { print "        " $0 }')
+    }
     chain output {
         type filter hook output priority 0; policy drop;
         oifname "lo" accept
         ct state established,related accept
         oifname "$wg_if" accept
         oifname "wg-*" accept
+        jump local_nexthop
         meta mark $wg_fwmark meta l4proto udp accept
         oifname "$wan_if" ip daddr @bootstrap_dns4 udp dport 53 accept
         oifname "$wan_if" ip daddr @bootstrap_dns4 tcp dport 53 accept
@@ -1316,12 +1334,18 @@ EOT
     return 0
 }
 
-# Rebuild ONLY the forward chain in place (sets and membership untouched)
+# Rebuild ONLY the rules that carry a next-hop address, in place and in one
+# transaction (sets and membership untouched): the forward chain, and in
+# sidecar mode the local_nexthop chain
 vpngw_reload_killswitch() {
     _rules="$(vpngw_killswitch_rules)"
+    _lrules=""
+    [ "$local_gateway" != "direct" ] && _lrules="flush chain inet wg_gw local_nexthop
+$(vpngw_local_nexthop_rules | awk 'NF { print "add rule inet wg_gw local_nexthop " $0 }')"
     nft -f - <<EOT
 flush chain inet wg_gw forward
 $(printf '%s' "$_rules" | awk 'NF { print "add rule inet wg_gw forward " $0 }')
+$_lrules
 EOT
 }
 
