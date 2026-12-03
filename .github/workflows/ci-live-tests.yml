@@ -57,13 +57,14 @@ jobs:
             jq -cn --arg branch "$1" --arg sha "$SHA" --arg pr "$PR" --arg title "$title" \
               '{branch: $branch, message: $title[0:120],
                 variables: ({WG_SHA: $sha} + (if $pr == "" then {} else {WG_PR: $pr} end))}' |
-            curl -fsS -m 30 "${@:2}" -X POST "$WOODPECKER_URL/api/repos/$WOODPECKER_REPO/pipelines" \
+            # -s without -S: curl's own error text would name the server, and this log is public
+            curl -fs -m 30 "${@:2}" -X POST "$WOODPECKER_URL/api/repos/$WOODPECKER_REPO/pipelines" \
               -H "Authorization: Bearer $WOODPECKER_TOKEN" -H "Content-Type: application/json" \
               -d @- -o /dev/null
           }
           # Tests written for a pull request live on a branch of the same name in the tests repo
           # until both are merged. Use that branch when it exists (the server refuses an unknown one).
-          if [ -n "$PR" ] && [ "$HEAD_REF" != main ] && request "$HEAD_REF" 2>/dev/null; then
+          if [ -n "$PR" ] && [ "$HEAD_REF" != main ] && request "$HEAD_REF"; then
             echo "Live tests started for $SHA with the tests branch '$HEAD_REF'; the result arrives as the commit status live-tests/ubuntu."
           elif request main --retry 2; then
             echo "Live tests started for $SHA; the result arrives as the commit status live-tests/ubuntu."
