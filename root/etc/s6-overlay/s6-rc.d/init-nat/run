@@ -181,6 +181,10 @@ log "[$SCRIPT_NAME] MSS clamp installed (${tcp_mss:-interface MTU})"
 # tunnel gets a fresh TTL, hiding every hop behind this node from client
 # traceroutes. Fatal on failure - an exposed topology is worse than a stopped
 # container.
+# The chain sits in the forward hook, so packets the container sends itself
+# keep their TTL; in postrouting the source-set and wg-* rules matched those
+# too (a traceroute from the container saw one hop). The kernel decrements the
+# TTL before this hook, so the value set here is the one on the wire.
 if [ -n "$ttl_set" ]; then
     ttl_rules=""
     for dev in $wan_if $gw_ifs; do
@@ -199,7 +203,7 @@ if [ -n "$ttl_set" ]; then
     if ! nft -f - <<EOT
 table inet wg {
     chain ttl {
-        type filter hook postrouting priority mangle; policy accept;$ttl_rules
+        type filter hook forward priority mangle; policy accept;$ttl_rules
     }
 }
 EOT
