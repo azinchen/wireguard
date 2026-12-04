@@ -33,7 +33,7 @@ RUN echo "**** install security fix packages ****" && \
         ppc64le)    s6_arch="powerpc64le" ;; \
         riscv64)    s6_arch="riscv64" ;; \
         s390x)      s6_arch="s390x" ;; \
-        *)          s6_arch="x86_64" ;; \
+        *)          echo "Unsupported platform: ${TARGETARCH}${TARGETVARIANT}" >&2; exit 1 ;; \
     esac && \
     echo "Package ${PACKAGE} version ${PACKAGEVERSION}" && \
     s6_url_base="https://github.com/${PACKAGE}/releases/download/v${PACKAGEVERSION}" && \
@@ -108,13 +108,12 @@ LABEL org.opencontainers.image.title="WireGuard VPN Docker container" \
 # with ip + wg setconf/syncconf and never uses wg-quick (nor its bash
 # dependency). wireguard-go is the userspace fallback for hosts without the
 # kernel module; libqrencode-tools renders peer configs as QR codes.
-# wireguard-go is pinned to its upstream version with a floating Alpine
-# revision (~). This was needed while riscv64 was published, because its
-# builder lagged the other architectures by a revision for days at a time;
-# riscv64 is no longer published, so an exact pin would work again.
+# Every package is pinned to an exact version. scripts/update-apk-versions.sh
+# keeps the pins current and, when Alpine's architectures disagree on a
+# version, writes one pin per architecture on the package's line.
 RUN apk --no-cache --no-progress add \
     wireguard-tools-wg=1.0.20260223-r0 \
-    wireguard-go~0.0.20250522 \
+    wireguard-go=0.0.20250522-r11 \
     iproute2-minimal=7.0.0-r0 \
     nftables=1.1.6-r1 \
     libqrencode-tools=4.1.1-r3 \

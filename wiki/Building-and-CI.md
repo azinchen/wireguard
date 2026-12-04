@@ -31,16 +31,28 @@ The build stages are described in [Architecture and Internals](Architecture-and-
 The image installs WireGuard from Alpine packages rather than building anything from source:
 
 - `wireguard-tools-wg` — the bare `wg` binary. The image creates interfaces with `ip` + `wg setconf` and reloads peers with `wg syncconf`; it never uses `wg-quick` (nor its bash dependency), see [Architecture and Internals](Architecture-and-Internals#why-no-wg-quick).
-- `wireguard-go` — the userspace fallback for hosts without the kernel module. It is pinned to its upstream version with a floating Alpine revision (`~`). That was needed while riscv64 was published, because its package builder lagged the other architectures by a revision for days at a time; riscv64 is no longer published, so an exact pin would work again.
+- `wireguard-go` — the userspace fallback for hosts without the kernel module.
 - `libqrencode-tools` renders peer configs as QR codes; `nftables` and `iproute2-minimal` do the firewall and policy routing; `curl` and `bind-tools` serve the health-check probes and DNS re-resolution.
 
 ## Version pinning
 
-Every APK package in the Dockerfile is pinned to an exact version (except the floating revision of `wireguard-go` above), so builds are reproducible and upgrades are explicit, reviewable diffs. `scripts/update-apk-versions.sh` refreshes the pins from the Alpine package repositories (main first, then community):
+Every APK package in the Dockerfile is pinned to an exact version, so builds are reproducible and upgrades are explicit, reviewable diffs. `scripts/update-apk-versions.sh` refreshes the pins. It reads Alpine's package index (`APKINDEX.tar.gz`, main and community) for the Dockerfile's Alpine branch, for every architecture the branch has on the mirror at that moment. It keeps no list of architectures and does not look at which platforms the workflows build.
+
+A package with the same version on every architecture has one plain pin. When Alpine's builders disagree (one architecture is behind the others), the script writes the pins for all of them on the package's line, and the build picks its own by Alpine's architecture name:
+
+```dockerfile
+    nftables="$(case "$(apk --print-arch)" in riscv64) echo 1.1.6-r1 ;; *) echo 1.1.7-r1 ;; esac)" \
+```
+
+The line goes back to a plain pin on the first run after the architectures agree again. Such a line can appear for an architecture that is not published; the published images are the same with or without it.
+
+To run it by hand (it needs `curl`, `tar` and `awk`):
 
 ```bash
 ./scripts/update-apk-versions.sh Dockerfile
 ```
+
+The Dockerfile maps every platform that s6-overlay publishes a build for (386, amd64, arm/v6, arm/v7, arm64, ppc64le, riscv64, s390x) and stops with an error on any other.
 
 Alpine and s6-overlay are pinned via the `ARG` lines above and bumped by CI (below).
 
