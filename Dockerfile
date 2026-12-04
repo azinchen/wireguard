@@ -1,4 +1,4 @@
-ARG ALPINE_VERSION=3.24.4
+ARG ALPINE_VERSION=3.25.0
 
 ############################
 # 1) Fetch s6-overlay (arch-aware)
@@ -112,29 +112,15 @@ LABEL org.opencontainers.image.title="WireGuard VPN Docker container" \
 # keeps the pins current and, when Alpine's architectures disagree on a
 # version, writes one pin per architecture on the package's line.
 RUN apk --no-cache --no-progress add \
-    wireguard-tools-wg=1.0.20260223-r0 \
+    wireguard-tools-wg=1.0.20260223-r1 \
     wireguard-go=0.0.20250522-r11 \
-    iproute2-minimal=7.0.0-r0 \
-    nftables=1.1.6-r1 \
+    iproute2-minimal=7.3.0-r0 \
+    nftables=1.1.7-r1 \
     libqrencode-tools=4.1.1-r3 \
-    bind-tools=9.20.30-r0 \
+    bind-tools=9.20.30-r1 \
     curl=8.23.0-r0 \
     ca-certificates=20261020-r0 \
     tzdata=2026f-r0
-
-# BEGIN base-fixes
-# Security fixes for packages that come with the base image, which stay at the
-# base image's versions until Alpine publishes a new one. The Alpine bump job
-# in maintenance-updates.yml deletes this whole block, markers included: a new
-# base image already contains the fixes. Keep the markers as they are.
-RUN apk --no-cache --no-progress add \
-    busybox=1.37.0-r32 \
-    busybox-binsh=1.37.0-r32 \
-    ssl_client=1.37.0-r32 \
-    libcrypto3=3.5.10-r0 \
-    libssl3=3.5.10-r0 \
-    zlib=1.4-r0
-# END base-fixes
 
 # One COPY to bring everything in
 COPY --from=rootfs /rootfs/ /
