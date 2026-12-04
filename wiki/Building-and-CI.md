@@ -44,6 +44,8 @@ Every APK package in the Dockerfile is pinned to an exact version (except the fl
 
 Alpine and s6-overlay are pinned via the `ARG` lines above and bumped by CI (below).
 
+Packages that come with the base image (`busybox`, OpenSSL's `libcrypto3`/`libssl3`, `zlib`) stay at the base image's versions until Alpine publishes a new one, so a security fix released in between does not reach the image on its own. Such a fix is pinned in the block between `# BEGIN base-fixes` and `# END base-fixes` in the Dockerfile. The update script keeps those pins current like any other. The Alpine bump PR deletes the whole block, because the new base image already contains the fixes; the block is added again by hand the next time a scan flags a base package.
+
 ## CI workflows
 
 | Workflow | Trigger | What it does |

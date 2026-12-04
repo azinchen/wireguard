@@ -123,6 +123,20 @@ RUN apk --no-cache --no-progress add \
     ca-certificates=20261020-r0 \
     tzdata=2026f-r0
 
+# BEGIN base-fixes
+# Security fixes for packages that come with the base image, which stay at the
+# base image's versions until Alpine publishes a new one. The Alpine bump job
+# in maintenance-updates.yml deletes this whole block, markers included: a new
+# base image already contains the fixes. Keep the markers as they are.
+RUN apk --no-cache --no-progress add \
+    busybox=1.37.0-r32 \
+    busybox-binsh=1.37.0-r32 \
+    ssl_client=1.37.0-r32 \
+    libcrypto3=3.5.10-r0 \
+    libssl3=3.5.10-r0 \
+    zlib=1.4-r0
+# END base-fixes
+
 # One COPY to bring everything in
 COPY --from=rootfs /rootfs/ /
 
