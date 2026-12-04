@@ -36,7 +36,7 @@ The image installs WireGuard from Alpine packages rather than building anything 
 
 ## Version pinning
 
-Every APK package in the Dockerfile is pinned to an exact version (except the floating revision of `wireguard-go` above), so builds are reproducible and upgrades are explicit, reviewable diffs. `scripts/update-apk-versions.sh` refreshes the pins. It reads Alpine's package index (`APKINDEX.tar.gz`, main and community) for the Dockerfile's Alpine branch on every published architecture, and takes a new version only when all of them have it:
+Every APK package in the Dockerfile is pinned to an exact version (except the floating revision of `wireguard-go` above), so builds are reproducible and upgrades are explicit, reviewable diffs. `scripts/update-apk-versions.sh` refreshes the pins. It reads Alpine's package index (`APKINDEX.tar.gz`, main and community) for the Dockerfile's Alpine branch on every published architecture, and takes a new version only when all of them have it. The published architectures come from the `PLATFORMS` line of `ci-build-deploy.yml`, the one place that says what gets built; the Dockerfile itself builds for every platform that both Alpine and s6-overlay support (386, amd64, arm/v6, arm/v7, arm64, ppc64le, riscv64, s390x) and stops with an error on any other:
 
 ```bash
 ./scripts/update-apk-versions.sh Dockerfile

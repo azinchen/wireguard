@@ -33,7 +33,7 @@ RUN echo "**** install security fix packages ****" && \
         ppc64le)    s6_arch="powerpc64le" ;; \
         riscv64)    s6_arch="riscv64" ;; \
         s390x)      s6_arch="s390x" ;; \
-        *)          s6_arch="x86_64" ;; \
+        *)          echo "Unsupported platform: ${TARGETARCH}${TARGETVARIANT}" >&2; exit 1 ;; \
     esac && \
     echo "Package ${PACKAGE} version ${PACKAGEVERSION}" && \
     s6_url_base="https://github.com/${PACKAGE}/releases/download/v${PACKAGEVERSION}" && \

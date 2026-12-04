@@ -13,16 +13,54 @@
 # Usage: ./scripts/update-apk-versions.sh <path/to/Dockerfile>
 # If no argument is provided, it defaults to "Dockerfile" in the current directory.
 # Environment:
-#   APK_ARCHES  Alpine architectures to check. Default: the published platforms
-#               (PLATFORMS in .github/workflows/ci-build-deploy.yml).
-#   APK_MIRROR  Alpine mirror. Default: https://dl-cdn.alpinelinux.org/alpine
+#   APK_ARCHES     Alpine architectures to check, space separated. Default: the
+#                  published platforms, read from PLATFORMS in the build workflow,
+#                  which is the one place that says what gets built.
+#   APK_PLATFORMS_FILE  That workflow. Default: .github/workflows/ci-build-deploy.yml
+#                  next to this script's directory.
+#   APK_MIRROR     Alpine mirror. Default: https://dl-cdn.alpinelinux.org/alpine
 
 set -eu
 
 DOCKERFILE="${1:-Dockerfile}"
-# linux/386 linux/amd64 linux/arm/v6 linux/arm/v7 linux/arm64
-APK_ARCHES="${APK_ARCHES:-x86 x86_64 armhf armv7 aarch64}"
 APK_MIRROR="${APK_MIRROR:-https://dl-cdn.alpinelinux.org/alpine}"
+APK_PLATFORMS_FILE="${APK_PLATFORMS_FILE:-$(dirname "$0")/../.github/workflows/ci-build-deploy.yml}"
+
+# Alpine's name for a Docker platform (linux/arm/v7 -> armv7).
+# The same platforms the Dockerfile maps to an s6-overlay build.
+alpine_arch() {
+    case "$1" in
+        linux/386)      echo x86 ;;
+        linux/amd64)    echo x86_64 ;;
+        linux/arm/v6)   echo armhf ;;
+        linux/arm/v7)   echo armv7 ;;
+        linux/arm64|linux/arm64/v8) echo aarch64 ;;
+        linux/ppc64le)  echo ppc64le ;;
+        linux/riscv64)  echo riscv64 ;;
+        linux/s390x)    echo s390x ;;
+        *)  echo "Error: no Alpine architecture known for platform '$1'" >&2
+            return 1 ;;
+    esac
+}
+
+if [ -z "${APK_ARCHES:-}" ]; then
+    if [ ! -f "$APK_PLATFORMS_FILE" ]; then
+        echo "Error: '$APK_PLATFORMS_FILE' not found; set APK_ARCHES"
+        exit 1
+    fi
+    platforms=$(sed -n -E 's/^[[:space:]]*PLATFORMS:[[:space:]]*"?([^"#]+)"?.*$/\1/p' "$APK_PLATFORMS_FILE" | head -n1 | tr ',' ' ')
+    if [ -z "$platforms" ]; then
+        echo "Error: no PLATFORMS list in '$APK_PLATFORMS_FILE'; set APK_ARCHES"
+        exit 1
+    fi
+    APK_ARCHES=""
+    for platform in $platforms; do
+        APK_ARCHES="$APK_ARCHES $(alpine_arch "$platform")"
+    done
+    APK_ARCHES=${APK_ARCHES# }
+    echo "Published platforms: $platforms"
+fi
+echo "Alpine architectures: $APK_ARCHES"
 
 if [ ! -f "$DOCKERFILE" ]; then
   echo "Error: Dockerfile not found at '$DOCKERFILE'"
