@@ -22,7 +22,7 @@ Everything you configure at the container level. Defaults are the in-image defau
 | `WAN_IF` | _(auto)_ | Egress interface, auto-detected from the IPv4 default route (handles macvlan uplinks). |
 | `MTU` | `1420` | MTU of `wg0` and of exit-node interfaces (an upstream conf's own `MTU` wins for that tunnel). Lower to `1340` when peer traffic is carried by a WireGuard upstream and UDP matters. |
 | `MSS` | _(unset)_ | Hard TCP MSS cap (`536`–`65535`) on forwarded SYNs. Unset clamps to each interface's MTU (tunnels: MTU − 40/60). |
-| `TTL_SET` | _(unset)_ | Rewrite the IPv4 TTL / IPv6 hop-limit of forwarded traffic on egress to this value (`1`–`255`), hiding every hop behind this node from client traceroutes. Fatal on an invalid value. `TTL_INC` is reserved and refused. |
+| `TTL_SET` | _(unset)_ | Rewrite the IPv4 TTL / IPv6 hop-limit of forwarded traffic on egress to this value (`1`–`255`), hiding every hop behind this node from client traceroutes. Fatal on an invalid value. `TTL_INC` is reserved and refused. Packets the container sends itself keep their own TTL. |
 | `PEER_TO_PEER` | `true` | `false` drops forwarding between peers on `wg0`. |
 
 ## Peers
@@ -53,7 +53,7 @@ Everything you configure at the container level. Defaults are the in-image defau
 | `VPN_GATEWAYS` | _(unset)_ | Named gateways `name=addr,…`; `addr` is an IP, a DNS name, `block`, `wg` (= `wg:<name>`) or `wg:<other>`. Names: letters, digits, `_`, `-`. Exit nodes and upstreams are gateways of their own name automatically. |
 | `VPN_GATEWAYS6` | _(unset)_ | Optional IPv6 per gateway name. A gateway without IPv6 blocks its peers' IPv6. Peers are masqueraded onto this container's IPv6 address toward the gateway; `IPV6_NAT` is not needed. |
 | `VPN_GATEWAYS_FILE` | _(unset)_ | `name ipv4 [ipv6]` lines, `#` comments; merged per field with the variables, file wins. |
-| `VPN_GATEWAYS_RESOLVE_INTERVAL` | `0` | Seconds between re-resolving DNS-named gateways **and** dial-out tunnel endpoints (`0` = off), as in ocserv-server. A moved address is re-routed / re-set in place; a name that fails to resolve keeps its last address. `vpngw-gw-resolve` forces one pass. Independent of this, DNS-named endpoints are always re-resolved when their handshake goes stale (`UPSTREAM_HANDSHAKE_TIMEOUT`). |
+| `VPN_GATEWAYS_RESOLVE_INTERVAL` | `0` | Seconds between re-resolving DNS-named gateways **and** dial-out tunnel endpoints (`0` = off), as in ocserv-server. A moved address is re-routed / re-set in place; a name that fails to resolve keeps its last address. `vpngw-gw-resolve` forces one pass. Independent of this, DNS-named endpoints are always re-resolved when their handshake goes stale (`UPSTREAM_HANDSHAKE_TIMEOUT`). If the old address of a dial-out endpoint still answers with the same keys, WireGuard may roam back to it; the tunnel keeps working there and moves for good once that address stops answering. |
 | `VPN_PEER_GATEWAY` | _(unset)_ | Peer → gateway map `alice=nl,bob=direct`. The `gw=` option in the peers file wins; unmapped peers follow `VPN_GATEWAY`. |
 | `VPN_PEER_GATEWAY_FILE` | _(unset)_ | The map in a file (`peer gateway` or `peer=gateway` lines); merged, file wins; hot-reload with `wg-reload`. |
 | `VPN_PEER_GATEWAY_WATCH` | `0` | `1` = reload automatically when that file changes. |
