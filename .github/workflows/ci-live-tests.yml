@@ -4,9 +4,10 @@ name: CI - Live Tests
 # Nothing is tested here: the suite needs virtual machines and real tunnels, so it runs
 # on the maintainer's hardware and reports back as the commit status "live-tests/ubuntu".
 #
-# Needs the repository secrets WOODPECKER_URL, WOODPECKER_REPO and WOODPECKER_TOKEN
-# (also under Dependabot secrets, to cover its pull requests). Without them - in a fork,
-# for example - the job does nothing and succeeds.
+# Needs the repository secrets WOODPECKER_URL and WOODPECKER_TOKEN (also under Dependabot
+# secrets, to cover its pull requests). Without them - in a fork, for example - the job does
+# nothing and succeeds. The tests live in the repository "<this repository>-tests"; the
+# test server is asked for it by that name.
 #
 # Pull requests from forks are not tested automatically. Keep the trigger as
 # `pull_request`; with `pull_request_target` code from a fork would run with the secrets.
@@ -33,7 +34,6 @@ jobs:
       - name: Ask the test server to test this commit
         env:
           WOODPECKER_URL: ${{ secrets.WOODPECKER_URL }}
-          WOODPECKER_REPO: ${{ secrets.WOODPECKER_REPO }}
           WOODPECKER_TOKEN: ${{ secrets.WOODPECKER_TOKEN }}
           SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           PR: ${{ github.event.pull_request.number }}
@@ -42,10 +42,19 @@ jobs:
           BRANCH: ${{ github.ref_name }}
           HEAD_REF: ${{ github.head_ref }}
         run: |
-          if [ -z "$WOODPECKER_URL" ] || [ -z "$WOODPECKER_REPO" ] || [ -z "$WOODPECKER_TOKEN" ]; then
+          if [ -z "$WOODPECKER_URL" ] || [ -z "$WOODPECKER_TOKEN" ]; then
             echo "::notice::Live tests are not set up here (no Woodpecker secrets); nothing started."
             exit 0
           fi
+          # The test server knows the tests repository by a number: ask for it by name.
+          # -s without -S, here and below: curl's own error text would name the server, and this log is public
+          repo=$(curl -fs -m 30 --retry 2 "$WOODPECKER_URL/api/repos/lookup/$GITHUB_REPOSITORY-tests" \
+            -H "Authorization: Bearer $WOODPECKER_TOKEN" | jq -r '.id // empty' 2>/dev/null) || repo=
+          case "$repo" in
+            ''|*[!0-9]*)
+              echo "::warning::The live test server does not know the tests of this repository; $SHA was not tested."
+              exit 0;;
+          esac
           # the name the run gets on the test server: what is tested, in one line
           if [ -n "$PR" ]; then
             title="PR #$PR $PR_TITLE (${SHA:0:7})"
@@ -57,8 +66,7 @@ jobs:
             jq -cn --arg branch "$1" --arg sha "$SHA" --arg pr "$PR" --arg title "$title" \
               '{branch: $branch, message: $title[0:120],
                 variables: ({WG_SHA: $sha} + (if $pr == "" then {} else {WG_PR: $pr} end))}' |
-            # -s without -S: curl's own error text would name the server, and this log is public
-            curl -fs -m 30 "${@:2}" -X POST "$WOODPECKER_URL/api/repos/$WOODPECKER_REPO/pipelines" \
+            curl -fs -m 30 "${@:2}" -X POST "$WOODPECKER_URL/api/repos/$repo/pipelines" \
               -H "Authorization: Bearer $WOODPECKER_TOKEN" -H "Content-Type: application/json" \
               -d @- -o /dev/null
           }
