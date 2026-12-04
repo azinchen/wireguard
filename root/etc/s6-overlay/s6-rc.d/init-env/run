@@ -69,6 +69,7 @@ if [ -n "$ttl_set" ]; then
 fi
 [ -z "$ttl_inc" ] || fatal "TTL_INC is not supported by this image yet (reserved for a later phase); unset it or use TTL_SET"
 [ "$gateway_dns" = "off" ] || fatal "GATEWAY_DNS is not supported by this image yet (phase 3); unset it"
+[ -z "$gateway_dns_server" ] || fatal "GATEWAY_DNS_SERVER is not supported by this image yet (phase 3); unset it"
 
 for _c in $(split_list "$forward_from"); do
     [ "$_c" = "auto" ] || is_cidr4 "$_c" || fatal "FORWARD_FROM entry '$_c' is not an IPv4 CIDR (or 'auto')"

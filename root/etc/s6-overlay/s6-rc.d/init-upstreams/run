@@ -135,15 +135,17 @@ if [ -d "$upstreams_dir" ]; then
         {
             echo "[Interface]"
             echo "PrivateKey = $priv"
-            [ -n "$lport" ] && echo "ListenPort = $lport"
+            # "[ -z x ] ||", not "[ -n x ] &&": the last line decides the status of
+            # the whole block, and an absent optional key must not make it fail
+            [ -z "$lport" ] || echo "ListenPort = $lport"
             echo "FwMark = $wg_fwmark"
             echo
             echo "[Peer]"
             echo "PublicKey = $pub"
-            [ -n "$psk" ] && echo "PresharedKey = $psk"
+            [ -z "$psk" ] || echo "PresharedKey = $psk"
             echo "AllowedIPs = $allowed"
-            [ -n "$epline" ] && echo "$epline"
-            [ -n "$ka" ] && echo "PersistentKeepalive = $ka"
+            [ -z "$epline" ] || echo "$epline"
+            [ -z "$ka" ] || echo "PersistentKeepalive = $ka"
         } > "$conf.new" && chmod 600 "$conf.new" && mv "$conf.new" "$conf"
         wg_if_up "$ifn" "$conf" "${a4:-$a6}" "$([ -n "$a4" ] && echo "$a6")" "$mtu" || fatal "could not bring up upstream interface $ifn"
         printf '%s %s\n' "$r4" "$r6" > "$state_dir/ifaces/$ifn"
