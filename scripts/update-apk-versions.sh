@@ -19,7 +19,8 @@
 # Alpine's builders is behind the others.
 #
 # A pin line is a line after `apk --no-cache --no-progress add` that holds one
-# package in one of the two forms above. A line `name~version` is left alone.
+# package in one of the two forms above. A package line in any other form
+# (`name~version`, `name=${variable}`) is left alone.
 #
 # Usage: ./scripts/update-apk-versions.sh <path/to/Dockerfile>
 # If no argument is provided, it defaults to "Dockerfile" in the current directory.
@@ -39,8 +40,12 @@ if [ ! -f "$DOCKERFILE" ]; then
 fi
 
 # --- 1. Extract Alpine Version from Dockerfile ---
-# Read the ALPINE_VERSION ARG (the FROM lines reference alpine:${ALPINE_VERSION}).
+# Either an ALPINE_VERSION ARG (the FROM lines then reference alpine:${ALPINE_VERSION})
+# or, without one, the version written in the first `FROM alpine:<version>` line.
 ALPINE_VERSION_FULL=$(grep -E '^ARG[[:space:]]+ALPINE_VERSION=' "$DOCKERFILE" | head -n1 | sed -E 's/.*ALPINE_VERSION=([^[:space:]]+).*/\1/')
+if [ -z "$ALPINE_VERSION_FULL" ]; then
+    ALPINE_VERSION_FULL=$(grep -E '^FROM[[:space:]]+alpine:[0-9]' "$DOCKERFILE" | head -n1 | sed -E 's/^FROM[[:space:]]+alpine:([^[:space:]]+).*/\1/')
+fi
 if [ -z "$ALPINE_VERSION_FULL" ]; then
   echo "Error: could not determine ALPINE_VERSION from '$DOCKERFILE'"
   exit 1
@@ -156,7 +161,7 @@ FNR == NR { if (!(($1, $2) in ver)) ver[$1, $2] = $3; next }
                 print "K " pkg "\t" describe(val) >> report
             }
         } else {
-            inlist = 0
+            print "S " pkg "\tnot an exact pin (" pkg "=" val ")" >> report
         }
     } else if (inlist) {
         inlist = 0
