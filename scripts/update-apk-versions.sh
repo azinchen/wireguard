@@ -3,16 +3,26 @@
 # scripts/update-apk-versions.sh
 # This script extracts package names and versions from a specified Dockerfile,
 # checks for updates and updates the Dockerfile if necessary.
-# Versions come from apk itself, run in a container of the Dockerfile's Alpine
-# version (needs Docker). Where that gives nothing, the script falls back to the
-# pkgs.alpinelinux.org pages (main first, then community); those appear only some
-# time after a new Alpine branch is released.
+#
+# Versions come from Alpine's own package index (APKINDEX.tar.gz, the file apk
+# reads), downloaded for the Dockerfile's Alpine branch from the main and the
+# community repository of every architecture the image is published for. A new
+# version is taken only when all architectures have it, so a pin never points
+# at a version one platform cannot install yet.
+#
 # Usage: ./scripts/update-apk-versions.sh <path/to/Dockerfile>
 # If no argument is provided, it defaults to "Dockerfile" in the current directory.
+# Environment:
+#   APK_ARCHES  Alpine architectures to check. Default: the published platforms
+#               (PLATFORMS in .github/workflows/ci-build-deploy.yml).
+#   APK_MIRROR  Alpine mirror. Default: https://dl-cdn.alpinelinux.org/alpine
 
 set -eu
 
 DOCKERFILE="${1:-Dockerfile}"
+# linux/386 linux/amd64 linux/arm/v6 linux/arm/v7 linux/arm64
+APK_ARCHES="${APK_ARCHES:-x86 x86_64 armhf armv7 aarch64}"
+APK_MIRROR="${APK_MIRROR:-https://dl-cdn.alpinelinux.org/alpine}"
 
 if [ ! -f "$DOCKERFILE" ]; then
   echo "Error: Dockerfile not found at '$DOCKERFILE'"
@@ -38,43 +48,31 @@ echo "Found packages in $DOCKERFILE:"
 echo "$packages"
 echo
 
-# --- 3a. Ask apk in an alpine:<version> container for every package at once ---
-# One line per package: "<name> <version>". Empty when Docker is not available
-# or the image cannot be pulled; the website lookup below then does the work.
-pkg_names=$(echo "$packages" | sed -E 's/[=~].*$//' | tr '\n' ' ')
-APK_VERSIONS=""
-if command -v docker >/dev/null 2>&1; then
-    # shellcheck disable=SC2016  # $p is for the container's shell
-    APK_VERSIONS=$(docker run --rm "alpine:${ALPINE_VERSION_FULL}" sh -c '
-        apk update -q >/dev/null 2>&1 || exit 1
-        for p in "$@"; do
-            # Newest version a repository offers; the installed one may be older.
-            v=$(apk policy "$p" 2>/dev/null | awk "/^  [^ ]/ { ver = \$1; sub(/:\$/, \"\", ver) } /:\\/\\// { last = ver } END { print last }")
-            [ -n "$v" ] && echo "$p $v"
-        done' sh $pkg_names 2>/dev/null) || APK_VERSIONS=""
-fi
-if [ -n "$APK_VERSIONS" ]; then
-    echo "Versions from apk in alpine:${ALPINE_VERSION_FULL}:"
-    echo "$APK_VERSIONS"
-else
-    echo "No versions from apk in alpine:${ALPINE_VERSION_FULL}; using pkgs.alpinelinux.org"
-fi
+# --- 3. Download the package indexes ---
+# One file per architecture, lines "<name> <version>", main before community.
+# A missing index is an error: carrying on would leave the pins as they are and
+# report success, which for a new Alpine branch means a Dockerfile that cannot build.
+INDEX_DIR=$(mktemp -d)
+trap 'rm -rf "$INDEX_DIR"' EXIT
+
+for arch in $APK_ARCHES; do
+    : > "$INDEX_DIR/$arch"
+    for repo in main community; do
+        url="${APK_MIRROR}/v${ALPINE_BRANCH}/${repo}/${arch}/APKINDEX.tar.gz"
+        if ! curl -fsS --retry 3 --max-time 120 -o "$INDEX_DIR/index.tar.gz" "$url"; then
+            echo "Error: cannot download $url"
+            exit 1
+        fi
+        tar -xzOf "$INDEX_DIR/index.tar.gz" APKINDEX \
+            | awk -F: '$1 == "P" { p = substr($0, 3) } $1 == "V" { print p, substr($0, 3) }' >> "$INDEX_DIR/$arch"
+    done
+    echo "Index for $arch: $(wc -l < "$INDEX_DIR/$arch") packages"
+done
 echo
 
-# --- 3b. Function to Precisely Extract Version from HTML using AWK ---
-extract_new_version()
-{
-    local url="$1"
-    local html
-    html=$(curl -s "$url")
-    local version
-    version=$(echo "$html" | awk 'BEGIN { RS="</tr>"; FS="\n" } 
-      /<th class="header">Version<\/th>/ {
-         if (match($0, /<strong>([^<]+)<\/strong>/, a)) {
-            print a[1]
-         }
-      }' | head -n 1)
-    echo "$version"
+# Version of package $1 on architecture $2 (empty if the architecture lacks it).
+index_version() {
+    awk -v p="$1" '$1 == p { print $2; exit }' "$INDEX_DIR/$2"
 }
 
 # --- 4. Initialize variables to track updates ---
@@ -82,54 +80,45 @@ UPDATED_PACKAGES=""
 TOTAL_PACKAGES=0
 UPDATED_COUNT=0
 
-# --- 5. Modified update_package function to track changes ---
+# --- 5. Check one package and update its pin ---
 update_package_with_tracking() {
     pkg_with_version="$1"  # e.g., tar=1.35-r2
     TOTAL_PACKAGES=$((TOTAL_PACKAGES + 1))
-    
-    if [ -n "$pkg_with_version" ] && [ "${pkg_with_version#*=}" != "$pkg_with_version" ]; then
-        pkg=$(echo "$pkg_with_version" | cut -d'=' -f1)
-        current_version=$(echo "$pkg_with_version" | cut -d'=' -f2)
-    else
-        pkg="$pkg_with_version"
-        current_version=""
-    fi
 
     # A package without an exact pin (name~version, or a bare name) has nothing to rewrite.
-    if [ -z "$current_version" ]; then
-        echo "Package '$pkg' has no exact pin. Skipping."
+    case "$pkg_with_version" in
+        *=*) ;;
+        *)  echo "Package '$pkg_with_version' has no exact pin. Skipping."
+            echo
+            return ;;
+    esac
+    pkg=${pkg_with_version%%=*}
+    current_version=${pkg_with_version#*=}
+
+    echo "Checking package '$pkg' (current version: $current_version)"
+    new_version=""
+    seen=""
+    same=1
+    first=1
+    for arch in $APK_ARCHES; do
+        v=$(index_version "$pkg" "$arch")
+        seen="$seen $arch=${v:-missing}"
+        if [ "$first" -eq 1 ]; then
+            new_version="$v"
+            first=0
+        elif [ "$v" != "$new_version" ]; then
+            same=0
+        fi
+    done
+
+    if [ "$same" -ne 1 ] || [ -z "$new_version" ]; then
+        echo "  No version of '$pkg' that every architecture has (${seen# }). Skipping."
         echo
         return
     fi
 
-    # First what apk itself reports for this Alpine version.
-    new_version=$(echo "$APK_VERSIONS" | awk -v p="$pkg" '$1 == p { print $2; exit }')
-    repo="apk"
-    if [ -n "$new_version" ]; then
-        echo "Checking package '$pkg' (current version: $current_version) with apk"
-    else
-        # Then the "main" repository page.
-        URL="https://pkgs.alpinelinux.org/package/v${ALPINE_BRANCH}/main/x86_64/${pkg}"
-        echo "Checking package '$pkg' (current version: $current_version) from: $URL"
-        new_version=$(extract_new_version "$URL")
-        repo="main"
-    fi
-
-    # If not found in main, try the "community" repository.
-    if [ -z "$new_version" ]; then
-        URL="https://pkgs.alpinelinux.org/package/v${ALPINE_BRANCH}/community/x86_64/${pkg}"
-        echo "  Not found in main, trying community: $URL"
-        new_version=$(extract_new_version "$URL")
-        repo="community"
-    fi
-
-    if [ -z "$new_version" ]; then
-        echo "  Could not retrieve new version for '$pkg' from apk or either repository. Skipping."
-        return
-    fi
-
     if [ "$current_version" != "$new_version" ]; then
-        echo "  Updating '$pkg' from $current_version to $new_version (found in $repo repo)"
+        echo "  Updating '$pkg' from $current_version to $new_version"
         sed -i "s/${pkg}=${current_version}/${pkg}=${new_version}/g" "$DOCKERFILE"
         UPDATED_COUNT=$((UPDATED_COUNT + 1))
         if [ -z "$UPDATED_PACKAGES" ]; then
@@ -148,7 +137,10 @@ update_package_with_tracking() {
 IFS='
 '
 for package in $packages; do
+    IFS=' '
     update_package_with_tracking "$package"
+    IFS='
+'
 done
 unset IFS
 

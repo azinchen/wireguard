@@ -36,7 +36,7 @@ The image installs WireGuard from Alpine packages rather than building anything 
 
 ## Version pinning
 
-Every APK package in the Dockerfile is pinned to an exact version (except the floating revision of `wireguard-go` above), so builds are reproducible and upgrades are explicit, reviewable diffs. `scripts/update-apk-versions.sh` refreshes the pins. It asks `apk` in a container of the Dockerfile's Alpine version (this needs Docker) and falls back to the pkgs.alpinelinux.org pages (main first, then community) when that gives nothing:
+Every APK package in the Dockerfile is pinned to an exact version (except the floating revision of `wireguard-go` above), so builds are reproducible and upgrades are explicit, reviewable diffs. `scripts/update-apk-versions.sh` refreshes the pins. It reads Alpine's package index (`APKINDEX.tar.gz`, main and community) for the Dockerfile's Alpine branch on every published architecture, and takes a new version only when all of them have it:
 
 ```bash
 ./scripts/update-apk-versions.sh Dockerfile
