@@ -52,6 +52,8 @@ To run it by hand (it needs `curl`, `tar` and `awk`):
 ./scripts/update-apk-versions.sh Dockerfile
 ```
 
+The script has its own tests, `scripts/test-update-apk-versions.sh`: they build a small mirror in a temporary directory and run the updater against it. CI runs them when anything under `scripts/` changes.
+
 The Dockerfile maps every platform that s6-overlay publishes a build for (386, amd64, arm/v6, arm/v7, arm64, ppc64le, riscv64, s390x) and stops with an error on any other.
 
 Alpine and s6-overlay are pinned via the `ARG` lines above and bumped by CI (below).
@@ -67,6 +69,7 @@ Packages that come with the base image (`busybox`, OpenSSL's `libcrypto3`/`libss
 | `security-comprehensive` | push / PR to `main`, weekly | Super-Linter plus Trivy filesystem and config scans, results uploaded to the Security tab |
 | `maintenance-updates` | daily schedule, manual | Bot PRs, one per change: APK pin refresh, s6-overlay bump, Alpine base bump |
 | `maintenance-cleanup` | weekly schedule, manual | Prunes old GHCR and Docker Hub tags with [container-registry-pruner](https://github.com/azinchen/container-registry-pruner); dry-run by default when run manually |
+| `ci-scripts` | push / PR that changes `scripts/` | Tests of the package updater |
 | `wiki-publish` | tag push, manual | Mirrors the repository's `wiki/` folder into the GitHub wiki, so the published wiki always matches the latest release |
 
 Dependabot keeps the GitHub Actions versions current with weekly PRs. Platform matrix for `main` and releases: `linux/386, linux/amd64, linux/arm/v6, linux/arm/v7, linux/arm64`. `linux/riscv64` (published up to 0.9.1) was dropped: Alpine builds its riscv64 packages and the official `alpine` Docker image on slower hardware, so they land hours to days after the other architectures and repeatedly blocked the multi-arch build. The Dockerfile still supports it for local builds (`docker buildx build --platform linux/riscv64 .`).

@@ -25,7 +25,7 @@ Startup is fail-loud: a configuration error stops the container with one `ERROR:
 | `peer 'x': address … is also this node's address on upstream 'y'` | a cascade with both nodes on the same subnet: give one node a different `VPN_SUBNET` / `IPV6_SUBNET` (see [Exit Nodes and Upstreams#cascades](Exit-Nodes-and-Upstreams#cascades)), or move the peer with `ip=` |
 | `peer 'x': unknown gateway 'y'` | define `y` in `VPN_GATEWAYS`, as an exit node (`y exit=true`) or as `upstreams/y.conf` |
 | `exit node 'x': name must be at most 12 characters` | interface names are limited to 15 characters (`wg-` + name) |
-| `GATEWAY_DNS is not supported by this image yet` / `TTL_INC is not supported` | unset them (reserved for a later phase) |
+| `GATEWAY_DNS is not supported by this image yet` / `GATEWAY_DNS_SERVER is not supported by this image yet` / `TTL_INC is not supported` | unset them (reserved for a later phase) |
 
 ## A device cannot connect
 
