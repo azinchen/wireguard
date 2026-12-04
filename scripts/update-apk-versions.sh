@@ -2,8 +2,11 @@
 # shellcheck shell=sh
 # scripts/update-apk-versions.sh
 # This script extracts package names and versions from a specified Dockerfile,
-# checks for updates from Alpine package repositories (main first, then community),
-# and updates the Dockerfile if necessary.
+# checks for updates and updates the Dockerfile if necessary.
+# Versions come from apk itself, run in a container of the Dockerfile's Alpine
+# version (needs Docker). Where that gives nothing, the script falls back to the
+# pkgs.alpinelinux.org pages (main first, then community); those appear only some
+# time after a new Alpine branch is released.
 # Usage: ./scripts/update-apk-versions.sh <path/to/Dockerfile>
 # If no argument is provided, it defaults to "Dockerfile" in the current directory.
 
@@ -35,7 +38,30 @@ echo "Found packages in $DOCKERFILE:"
 echo "$packages"
 echo
 
-# --- 3. Function to Precisely Extract Version from HTML using AWK ---
+# --- 3a. Ask apk in an alpine:<version> container for every package at once ---
+# One line per package: "<name> <version>". Empty when Docker is not available
+# or the image cannot be pulled; the website lookup below then does the work.
+pkg_names=$(echo "$packages" | sed -E 's/[=~].*$//' | tr '\n' ' ')
+APK_VERSIONS=""
+if command -v docker >/dev/null 2>&1; then
+    # shellcheck disable=SC2016  # $p is for the container's shell
+    APK_VERSIONS=$(docker run --rm "alpine:${ALPINE_VERSION_FULL}" sh -c '
+        apk update -q >/dev/null 2>&1 || exit 1
+        for p in "$@"; do
+            # Newest version a repository offers; the installed one may be older.
+            v=$(apk policy "$p" 2>/dev/null | awk "/^  [^ ]/ { ver = \$1; sub(/:\$/, \"\", ver) } /:\\/\\// { last = ver } END { print last }")
+            [ -n "$v" ] && echo "$p $v"
+        done' sh $pkg_names 2>/dev/null) || APK_VERSIONS=""
+fi
+if [ -n "$APK_VERSIONS" ]; then
+    echo "Versions from apk in alpine:${ALPINE_VERSION_FULL}:"
+    echo "$APK_VERSIONS"
+else
+    echo "No versions from apk in alpine:${ALPINE_VERSION_FULL}; using pkgs.alpinelinux.org"
+fi
+echo
+
+# --- 3b. Function to Precisely Extract Version from HTML using AWK ---
 extract_new_version()
 {
     local url="$1"
@@ -69,11 +95,25 @@ update_package_with_tracking() {
         current_version=""
     fi
 
-    # First try the "main" repository.
-    URL="https://pkgs.alpinelinux.org/package/v${ALPINE_BRANCH}/main/x86_64/${pkg}"
-    echo "Checking package '$pkg' (current version: $current_version) from: $URL"
-    new_version=$(extract_new_version "$URL")
-    repo="main"
+    # A package without an exact pin (name~version, or a bare name) has nothing to rewrite.
+    if [ -z "$current_version" ]; then
+        echo "Package '$pkg' has no exact pin. Skipping."
+        echo
+        return
+    fi
+
+    # First what apk itself reports for this Alpine version.
+    new_version=$(echo "$APK_VERSIONS" | awk -v p="$pkg" '$1 == p { print $2; exit }')
+    repo="apk"
+    if [ -n "$new_version" ]; then
+        echo "Checking package '$pkg' (current version: $current_version) with apk"
+    else
+        # Then the "main" repository page.
+        URL="https://pkgs.alpinelinux.org/package/v${ALPINE_BRANCH}/main/x86_64/${pkg}"
+        echo "Checking package '$pkg' (current version: $current_version) from: $URL"
+        new_version=$(extract_new_version "$URL")
+        repo="main"
+    fi
 
     # If not found in main, try the "community" repository.
     if [ -z "$new_version" ]; then
@@ -84,7 +124,7 @@ update_package_with_tracking() {
     fi
 
     if [ -z "$new_version" ]; then
-        echo "  Could not retrieve new version for '$pkg' from either repository. Skipping."
+        echo "  Could not retrieve new version for '$pkg' from apk or either repository. Skipping."
         return
     fi
 
