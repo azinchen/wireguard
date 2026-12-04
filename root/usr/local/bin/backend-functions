@@ -342,12 +342,12 @@ ipv6_routed() {
 # defaults, generates keys, allocates addresses (persisting both on the
 # volume) and writes one fully-populated record per peer to $peers_state:
 #   name key=<pub> psk=<psk|off> ip=<v4> ip6=<v6|-> allowed=<c+c|-> gw=<g|->
-#        bypass=<p+p|none|-> dns=<l> routes=<l> keepalive=<n> enabled=<bool>
+#        dns=<l> routes=<l> keepalive=<n> enabled=<bool>
 #        exit=<bool> endpoint=<h:p|-> port=<n|-> lip=<v4|-> lip6=<v6|-> lkey=<pub|->
 # (lip/lip6/lkey/port: the exit node's local side - our interface address and
 # key, and the dial-in listen port.)
 
-peer_known_opts=" key psk ip ip6 allowed gw bypass dns routes keepalive enabled exit endpoint port "
+peer_known_opts=" key psk ip ip6 allowed gw dns routes keepalive enabled exit endpoint port "
 
 # Value of option $2 in record/line $1 (empty when absent)
 peer_opt() {
@@ -528,7 +528,7 @@ server_addr6() { ip6_from_index "$ipv6_subnet" 1; }
 # ---- Normalisation -------------------------------------------------------------
 # Validate every raw definition, fill defaults, persist keys/addresses and
 # write $peers_state atomically. Returns 1 (state untouched) on any error, so
-# a bad edit never half-applies. Gateway/bypass references are validated by
+# a bad edit never half-applies. Gateway references are validated by
 # the caller against the gateway state (peers_check_gateways).
 peers_normalize() {
     _pn_tmp="$peers_state.new.$$"
@@ -571,7 +571,6 @@ peers_normalize() {
         _ip6="$(peer_opt "$_line" ip6)"
         _allowed="$(peer_opt "$_line" allowed)"
         _gw="$(peer_opt "$_line" gw)"
-        _bypass="$(peer_opt "$_line" bypass)"
         _dns="$(peer_opt "$_line" dns)";       _dns="${_dns:-$(printf '%s' "$peer_dns" | tr ',;' '++')}"
         _routes="$(peer_opt "$_line" routes)"; _routes="${_routes:-$(printf '%s' "$peer_routes" | tr ',;' '++')}"
         _ka="$(peer_opt "$_line" keepalive)";  _ka="${_ka:-$peer_keepalive}"
@@ -592,7 +591,7 @@ peers_normalize() {
         esac
         if [ "$_exit" = "true" ]; then
             [ "${#_name}" -le 12 ] || { log_error "[PEERS] exit node '$_name': name must be at most 12 characters (interface wg-$_name)"; echo BAD >> "$_pn_tmp.bad"; continue; }
-            [ -z "$_gw$_bypass$_allowed" ] || { log_error "[PEERS] exit node '$_name': gw=, bypass= and allowed= do not apply to an exit node"; echo BAD >> "$_pn_tmp.bad"; continue; }
+            [ -z "$_gw$_allowed" ] || { log_error "[PEERS] exit node '$_name': gw= and allowed= do not apply to an exit node"; echo BAD >> "$_pn_tmp.bad"; continue; }
             if [ -n "$_endpoint" ]; then
                 case "$_endpoint" in
                     *:*) is_number "${_endpoint##*:}" || { log_error "[PEERS] exit node '$_name': endpoint must be host:port"; echo BAD >> "$_pn_tmp.bad"; continue; } ;;
@@ -693,8 +692,8 @@ peers_normalize() {
             _endpoint="-"; _port="-"
         fi
 
-        printf '%s key=%s psk=%s ip=%s ip6=%s allowed=%s gw=%s bypass=%s dns=%s routes=%s keepalive=%s enabled=%s exit=%s endpoint=%s port=%s lip=%s lip6=%s lkey=%s\n' \
-            "$_name" "$_key" "$_psk" "$_ip" "$_ip6" "${_allowed:--}" "${_gw:--}" "${_bypass:--}" \
+        printf '%s key=%s psk=%s ip=%s ip6=%s allowed=%s gw=%s dns=%s routes=%s keepalive=%s enabled=%s exit=%s endpoint=%s port=%s lip=%s lip6=%s lkey=%s\n' \
+            "$_name" "$_key" "$_psk" "$_ip" "$_ip6" "${_allowed:--}" "${_gw:--}" \
             "$_dns" "$_routes" "$_ka" "$_en" "$_exit" "$_endpoint" "$_port" "$_lip" "$_lip6" "$_lkey" >> "$_pn_tmp"
     done
 
