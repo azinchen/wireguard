@@ -6,7 +6,8 @@
 #                           | [--explain|-e PEER] | [--help|-h]
 # Shows interfaces, effective configuration, gateways with egress probes
 # (public IP as seen through each routing table), peers with handshakes and
-# traffic, policy routing and the nftables tables. Non-zero exit when any
+# traffic, policy routing and the firewall rules (nftables, or iptables on
+# kernels without it). Non-zero exit when any
 # [warn] was raised. Egress probes use the shared fwmark machinery (table
 # inet wg_diag) and never touch live rules.
 
@@ -119,13 +120,13 @@ if [ "$MODE" = json ]; then
     d4=null; b="$(fetch_url "$PROBE_TRACE4")" && d4="\"$(jesc "$(trace_pretty "$b")")\""
     d6=null; b="$(fetch_url "$PROBE_TRACE6")" && d6="\"$(jesc "$(trace_pretty "$b")")\""
     peers_json="$(peer-report --json 2>/dev/null | sed 's/^.*"peers":\[\(.*\)\]}$/\1/')"
-    nat=false; nft list table inet wg >/dev/null 2>&1 && nat=true
-    ks=false; nft list table inet wg_gw >/dev/null 2>&1 && ks=true
+    nat=false; fw_present nat && nat=true
+    ks=false; fw_present killswitch && ks=true
     [ "$WG_UP" = 1 ] || note_warn "$wg_if is down"
-    printf '{"image":{"version":"%s","built":"%s"},"interface":{"name":"%s","up":%s,"listen_port":%s,"backend":"%s","peers":%s,"online":%s},"config":{"vpn_subnet":"%s","wan_if":"%s","local_gateway":"%s","subnet_default":{"v4":"%s","v6":"%s"}},"direct":{"egress4":%s,"egress6":%s},"gateways":[%s],"peers":[%s],"tables":{"nat":%s,"killswitch":%s},"warnings":%s}\n' \
+    printf '{"image":{"version":"%s","built":"%s"},"interface":{"name":"%s","up":%s,"listen_port":%s,"backend":"%s","peers":%s,"online":%s},"config":{"vpn_subnet":"%s","wan_if":"%s","local_gateway":"%s","subnet_default":{"v4":"%s","v6":"%s"}},"direct":{"egress4":%s,"egress6":%s},"gateways":[%s],"peers":[%s],"tables":{"backend":"%s","nat":%s,"killswitch":%s},"warnings":%s}\n' \
         "$(jesc "$image_version")" "$(jesc "$image_build_date")" "$wg_if" "$([ "$WG_UP" = 1 ] && echo true || echo false)" "$listen_port" \
         "$(cat "$state_dir/backend" 2>/dev/null || echo none)" "$PEERS_N" "$ONLINE" "$vpn_subnet" "$wan_if" "$local_gateway" "$SUB4" "$SUB6" \
-        "$d4" "$d6" "${jg#,}" "$peers_json" "$nat" "$ks" "$(warn_count)"
+        "$d4" "$d6" "${jg#,}" "$peers_json" "$fw_backend" "$nat" "$ks" "$(warn_count)"
     [ "$(warn_count)" = 0 ]
     exit $?
 fi
@@ -247,10 +248,25 @@ for t in $(ip rule show | sed -n 's/.*lookup \([0-9]*\).*/\1/p' | sort -un); do
 done
 echo
 
-section "nftables"
-for t in wg wg_gw wg_mss; do
-    nft list table inet "$t" 2>/dev/null || warn "table inet $t missing"
-done
+if [ "$fw_backend" = "nft" ]; then
+    section "nftables"
+    for t in wg wg_gw wg_mss; do
+        nft list table inet "$t" 2>/dev/null || warn "table inet $t missing"
+    done
+else
+    section "iptables (legacy) + ipset"
+    fw_present nat || warn "forward/NAT rules missing"
+    fw_present killswitch || warn "kill-switch rules missing"
+    for f in $(ipt_families); do
+        for t in filter nat mangle; do
+            echo "# IPv$f $t"
+            ipt "$f" -t "$t" -S 2>/dev/null | grep -E 'WG|wg' || true
+        done
+    done
+    ipset list -name 2>/dev/null | grep '^wg\.' | while read -r n; do
+        echo "set $n: $(ipset list "$n" 2>/dev/null | sed '1,/^Members:/d' | paste -sd' ' -)"
+    done
+fi
 echo
 hr
 if [ "$(warn_count)" = 0 ]; then

@@ -7,7 +7,7 @@
 | Base | Alpine Linux, pinned apk versions |
 | Init / supervisor | s6-overlay |
 | VPN | WireGuard: the kernel module through `wg` (`wireguard-tools-wg`), `wireguard-go` as fallback |
-| Firewall / routing | nftables, iproute2 policy routing. No wg-quick. |
+| Firewall / routing | nftables (iptables-legacy + ipset on kernels without it), iproute2 policy routing. No wg-quick. |
 
 ## Multi-stage build
 
@@ -44,9 +44,24 @@ Source policy routing keyed on peer addresses (static, so installed at boot and 
 - rule prio `1000`: `from VPN_SUBNET lookup 100` for the subnet default (or `lookup main` in sidecar mode)
 - rule prio `700`: `fwmark 0xca6c lookup main` — WireGuard's own encrypted UDP always uses the main table, ahead of every source rule (`WG_MARK_RULE_PRIO`)
 - rule prio `1100`: `iif lo lookup <table>` for `LOCAL_GATEWAY`
-- tables `101, 102, …`: one per named gateway, `default via <next-hop>` or `default dev wg-<name>`
+- tables `101, 102, …`: one per named gateway, `default via <next-hop>` or `default dev wg-<name>`, each closed by `unreachable default metric 4294967295` so a table that lost its route never falls through to `main`
 
 Kill switch `inet wg_gw` (forward hook, priority −10): per-gateway guards (next-hop guard or interface guard), `direct`/`block` sets, the subnet default guard; in sidecar mode also `output`/`input` chains with policy drop. A `postrouting` NAT chain masquerades `IPV6_SUBNET` sources heading to an IP next-hop gateway on `WAN_IF` (selected by the same per-gateway sets, so `direct` peers stay under `IPV6_NAT`).
+
+## Firewall backends
+
+`init-env` picks the backend once per start (`FIREWALL_BACKEND`, default `auto`) and writes it to `/run/wireguard/fw_backend`: nftables if a table can be created, otherwise iptables-legacy if the `filter`, `nat` and `mangle` tables and ipset work, otherwise the container stops. Every script goes through the same helpers in `backend-functions`, so both backends carry the same rules:
+
+| | nftables | iptables-legacy |
+|---|---|---|
+| forward / NAT | `table inet wg` | chains `WG_FWD` (filter), `WG_NAT` (nat) |
+| kill switch | `table inet wg_gw` | chains `WG_GW`, `WG_GW_SUB`; sidecar: `WG_OUT`, `WG_IN` |
+| MSS clamp, `TTL_SET` | `table inet wg_mss` | chains `WG_MSS_PRE`, `WG_MSS_POST`, `WG_TTL` (mangle) |
+| address sets | named sets (`gw_nl_v4`, `direct_v4`, `v4_block`, …) | ipset `hash:net` sets with the same names prefixed `wg.` |
+| blocked peer | `reject with icmp admin-prohibited` | drop, plus `ip rule … prohibit` (priority `VPN_LOCAL_RULE_PRIO` − 20) for the ICMP error |
+| next-hop gateway guard | `rt nexthop` | outgoing interface, backed by the fallback route and the routing self-check ([Gateway Mode](Gateway-Mode#on-the-iptables-backend)) |
+
+The iptables rules are loaded per table with `iptables-legacy-restore --noflush`, which replaces the image's own chains atomically and leaves every other rule in the namespace alone. Kernel features the iptables backend may find missing (TTL target, IPv6 NAT, ip6tables) are probed at start and degrade with a warning, never silently: see [Getting Started](Getting-Started#on-a-nas-synology-and-similar).
 
 ## Filesystem map
 

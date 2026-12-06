@@ -79,6 +79,15 @@ The policy routes already force peer traffic to its exit; `table inet wg_gw` mak
 | sidecar container stopped | its IP does not answer; dropped at this node. **No leak.** |
 | policy rule somehow missing | the guard drops instead of falling through to the ISP. **No leak.** |
 
+Two more layers work below the firewall, on every host:
+
+- **Fallback route.** Every gateway table ends in `unreachable default metric 4294967295`. If the gateway's own route disappears, the lookup ends there with an ICMP error instead of falling through to the main table.
+- **Routing self-check.** After every reload and re-resolve, and once a minute, the image asks the kernel where each mapped peer's traffic would go (`ip route get … from <peer> iif wg0`). A peer whose answer is not its gateway is blocked and one line is logged (`'alice' is mapped to gateway 'nl' but its route leads elsewhere`); `wg-reload` or a restart puts it back. `vpngw-gw-resolve --check` runs the check by hand.
+
+### On the iptables backend
+
+On a kernel without nftables (see [Getting Started](Getting-Started#on-a-nas-synology-and-similar)) the same rules are iptables chains (`WG_GW`, `WG_FWD`) with ipset sets (`wg.gw_nl_v4`, …). One guard is weaker there: iptables cannot match a packet's next hop, so a peer of a next-hop gateway is allowed out through that gateway's *interface* rather than only toward its address. If the peer's policy rule were lost, its traffic could leave through the same interface by the default route until the self-check blocks it (at most a minute). The fallback route covers the other failure (the gateway's route lost). To close the gap entirely, put the next-hop gateways on a Docker network of their own that has no other way out — then the interface is the gateway. WireGuard upstreams and exit nodes are guarded by their own tunnel interface, exactly as with nftables.
+
 The forward chain of `table inet wg` is policy **drop** as well; only `wg0 → WAN`, `wg0 → tunnels`, `wg0 → gateway interfaces`, return traffic and (optionally) `wg0 → wg0` are accepted.
 
 ## Upstream requirements
@@ -91,5 +100,5 @@ A next-hop gateway must forward this container's Docker-network address out its 
 docker exec wireguard network-diagnostic           # exit IP as seen through every gateway table
 docker exec wireguard network-diagnostic --explain alice
 docker exec wireguard ip rule; docker exec wireguard ip route show table 101
-docker exec wireguard nft list table inet wg_gw
+docker exec wireguard nft list table inet wg_gw      # iptables backend: iptables-legacy -S WG_GW; ipset list
 ```

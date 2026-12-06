@@ -160,6 +160,122 @@ nft_set_literal() {
     [ -n "$_elems" ] && printf '{ %s }' "$_elems"
 }
 
+# ---- Firewall backend ------------------------------------------------------
+# nftables where the kernel has it; iptables-legacy + ipset where it does not
+# (NAS kernels: Synology 4.4 and 5.10 are built without nf_tables). Decided
+# once by init-env (fw_detect) and kept in $state_dir/fw_backend. Both
+# backends build the same rule set; the iptables one differs where the kernel
+# gives it no choice:
+#   - the kill switch checks the outgoing interface, not the route's next-hop
+#     (no such match in iptables); every gateway table ends in an unreachable
+#     route, so a lost gateway route fails closed in routing on both backends
+#   - blocked sources are dropped; a "prohibit" policy rule makes the kernel
+#     answer them, in place of the REJECT target
+#   - TTL_SET and IPv6 masquerading are skipped with a warning where the
+#     kernel has no TTL target / no IPv6 nat table; IPv6 that would have
+#     needed the masquerade is dropped instead
+firewall_backend="${FIREWALL_BACKEND:-auto}"
+fw_backend="$(cat "$state_dir/fw_backend" 2>/dev/null || echo nft)"
+case "$vpn_local_rule_prio" in
+    ''|*[!0-9]*) vpn_block_rule_prio=780 ;;
+    *) vpn_block_rule_prio=$((vpn_local_rule_prio - 20)) ;;
+esac
+# Metric of the fail-closed route every gateway table ends in
+fallback_metric=4294967295
+
+# IPv6 masquerading available (always with nft; iptables: the ip6 nat table)
+fw_nat6() { [ "$fw_backend" = "nft" ] || [ "$(cat "$state_dir/fw_nat6" 2>/dev/null)" = "1" ]; }
+
+ipt() { # $1 = 4|6, rest = iptables arguments
+    _ipt_f="$1"; shift
+    if [ "$_ipt_f" = 4 ]; then iptables-legacy -w 5 "$@"; else ip6tables-legacy -w 5 "$@"; fi
+}
+# Load restore-format text from stdin without touching foreign chains: a
+# ":CHAIN - [0:0]" line creates the chain or empties it, in one transaction
+ipt_restore() { # $1 = 4|6
+    if [ "$1" = 4 ]; then iptables-legacy-restore -w 5 --noflush; else ip6tables-legacy-restore -w 5 --noflush; fi
+}
+ipt_jump() { # $1 = 4|6, $2 = table, $3 = built-in chain, $4 = our chain (appended once)
+    ipt "$1" -t "$2" -C "$3" -j "$4" 2>/dev/null || ipt "$1" -t "$2" -A "$3" -j "$4"
+}
+ipt_drop_chain() { # $1 = 4|6, $2 = table, $3 = built-in chain, $4 = our chain
+    while ipt "$1" -t "$2" -D "$3" -j "$4" 2>/dev/null; do :; done
+    ipt "$1" -t "$2" -F "$4" 2>/dev/null
+    ipt "$1" -t "$2" -X "$4" 2>/dev/null
+    return 0
+}
+# Families the iptables backend handles: 6 only where ip6tables works (init-env
+# switches IPv6 off for the container otherwise)
+ipt_families() { if ipv6_available; then echo "4 6"; else echo 4; fi; }
+
+# Create an address set of the iptables backend, or empty it
+ipset_make() { # $1 = set, $2 = inet|inet6
+    ipset -exist create "wg.$1" hash:net family "$2" && ipset flush "wg.$1"
+}
+# Add / remove one address or CIDR of a kill-switch or client set (the set
+# names are the nft ones; ipset names carry the prefix "wg.")
+fw_set_table() { case "$1" in gw_clients4|gw_clients6) echo wg ;; *) echo wg_gw ;; esac; }
+fw_set_add() { # $1 = set, $2 = address or CIDR
+    if [ "$fw_backend" = "nft" ]; then
+        nft add element inet "$(fw_set_table "$1")" "$1" "{ $2 }"
+        return $?
+    fi
+    case "$2" in    # hash:net cannot hold a /0
+        0.0.0.0/0) ipset -exist add "wg.$1" 0.0.0.0/1 && ipset -exist add "wg.$1" 128.0.0.0/1 ;;
+        ::/0)      ipset -exist add "wg.$1" ::/1 && ipset -exist add "wg.$1" 8000::/1 ;;
+        *)         ipset -exist add "wg.$1" "$2" ;;
+    esac
+}
+fw_set_del() { # $1 = set, $2 = address or CIDR; quiet when absent
+    if [ "$fw_backend" = "nft" ]; then
+        nft delete element inet "$(fw_set_table "$1")" "$1" "{ $2 }" 2>/dev/null
+        return 0
+    fi
+    case "$2" in
+        0.0.0.0/0) ipset -exist del "wg.$1" 0.0.0.0/1 2>/dev/null; ipset -exist del "wg.$1" 128.0.0.0/1 2>/dev/null ;;
+        ::/0)      ipset -exist del "wg.$1" ::/1 2>/dev/null; ipset -exist del "wg.$1" 8000::/1 2>/dev/null ;;
+        *)         ipset -exist del "wg.$1" "$2" 2>/dev/null ;;
+    esac
+    return 0
+}
+fw_set_add_all() { # $1 = set; stdin = one address or CIDR per line
+    while read -r _fsa; do
+        [ -n "$_fsa" ] || continue
+        fw_set_add "$1" "$_fsa" || return 1
+    done
+    return 0
+}
+
+# True when the forward/NAT rules ($1 = nat) or the kill switch ($1 =
+# killswitch) are installed
+fw_present() {
+    if [ "$fw_backend" = "nft" ]; then
+        case "$1" in nat) nft list table inet wg >/dev/null 2>&1 ;; *) nft list table inet wg_gw >/dev/null 2>&1 ;; esac
+        return $?
+    fi
+    case "$1" in
+        nat) ipt 4 -C FORWARD -j WG_FWD 2>/dev/null && ipt 4 -S WG_FWD 2>/dev/null | grep -q -- '-j DROP' ;;
+        *)   ipt 4 -C FORWARD -j WG_GW 2>/dev/null && ipt 4 -S WG_GW 2>/dev/null | grep -q 'wg.v4_block' ;;
+    esac
+}
+
+# Interface a packet to an address leaves through ($1 = -4|-6, $2 = address)
+gw_egress_dev() {
+    ip "$1" route get "$2" 2>/dev/null \
+        | awk '{for (i = 1; i < NF; i++) if ($i == "dev") {print $(i + 1); exit}}'
+}
+
+# The fail-closed end of a gateway's routing table: when the gateway route is
+# gone (its interface was re-attached, a replace failed) the lookup stops here
+# with "unreachable" instead of falling through to the main table.
+table_fallback() { # $1 = table
+    ip route replace unreachable default metric "$fallback_metric" table "$1" 2>/dev/null || return 1
+    if ipv6_available; then
+        ip -6 route replace unreachable default metric "$fallback_metric" table "$1" 2>/dev/null || return 1
+    fi
+    return 0
+}
+
 # Print "key value" lines from a "key=value,key=value" list
 kv_pairs() {
     [ -n "${1:-}" ] || return 0
@@ -329,6 +445,9 @@ ipv6_available() {
 # handing out an address with no route only blackholes their IPv6.
 ipv6_routed() {
     ipv6_available || return 1
+    # Without an IPv6 nat table (iptables backend on a NAS kernel) only tunnels
+    # that need no masquerade (GATEWAY_NAT6=false) can carry the peers' IPv6
+    if ! fw_nat6 && [ "$gateway_nat6" = "true" ]; then return 1; fi
     [ "$ipv6_nat" = "1" ] && return 0
     case "$vpn_gateway6" in ""|block|direct) ;; *) return 0 ;; esac
     [ -n "$vpn_gateways6" ] && return 0
@@ -1026,23 +1145,40 @@ vpngw_cleanup_addrs() {
         [ "$_c" = "-" ] && continue
         _n=0
         while [ "$_n" -lt 16 ] && ip rule del from "$_c" priority "$_prio" 2>/dev/null; do _n=$((_n + 1)); done
-        nft delete element inet wg_gw direct_v4 "{ $_c }" 2>/dev/null || true
-        nft delete element inet wg_gw v4_block "{ $_c }" 2>/dev/null || true
+        _n=0
+        while [ "$_n" -lt 16 ] && ip rule del from "$_c" priority "$vpn_block_rule_prio" 2>/dev/null; do _n=$((_n + 1)); done
+        fw_set_del direct_v4 "$_c"
+        fw_set_del v4_block "$_c"
         [ -f "$vpngw_state_dir/gateways" ] && while read -r _gn _ _ _; do
-            [ -n "$_gn" ] && { nft delete element inet wg_gw "gw_${_gn}_v4" "{ $_c }" 2>/dev/null || true; }
+            [ -n "$_gn" ] && fw_set_del "gw_${_gn}_v4" "$_c"
         done < "$vpngw_state_dir/gateways"
     done
     for _c in $(printf '%s' "${2:--}" | tr '+' ' '); do
         [ "$_c" = "-" ] && continue
         _n=0
         while [ "$_n" -lt 16 ] && ip -6 rule del from "$_c" priority "$_prio" 2>/dev/null; do _n=$((_n + 1)); done
-        nft delete element inet wg_gw direct_v6 "{ $_c }" 2>/dev/null || true
-        nft delete element inet wg_gw v6_block "{ $_c }" 2>/dev/null || true
+        _n=0
+        while [ "$_n" -lt 16 ] && ip -6 rule del from "$_c" priority "$vpn_block_rule_prio" 2>/dev/null; do _n=$((_n + 1)); done
+        fw_set_del direct_v6 "$_c"
+        fw_set_del v6_block "$_c"
         [ -f "$vpngw_state_dir/gateways" ] && while read -r _gn _ _ _; do
-            [ -n "$_gn" ] && { nft delete element inet wg_gw "gw_${_gn}_v6" "{ $_c }" 2>/dev/null || true; }
+            [ -n "$_gn" ] && fw_set_del "gw_${_gn}_v6" "$_c"
         done < "$vpngw_state_dir/gateways"
     done
     return 0
+}
+
+# Block a source: kill-switch set membership. The nft backend rejects such
+# traffic itself; iptables has no REJECT on the kernels that need it, so there
+# the set drops and a "prohibit" policy rule (ahead of every other rule of
+# ours) makes the kernel send the same "administratively prohibited" answer.
+# The rule names the interface the source arrives on, so it never matches
+# traffic of the container itself (FORWARD_FROM may cover its own network).
+fw_block_add() { # $1 = 4|6, $2 = CIDR, $3 = interface the source arrives on
+    fw_set_add "v${1}_block" "$2" || return 1
+    [ "$fw_backend" = "nft" ] && return 0
+    if [ "$1" = 4 ]; then ip rule add from "$2" iif "$3" prohibit priority "$vpn_block_rule_prio"
+    else ip -6 rule add from "$2" iif "$3" prohibit priority "$vpn_block_rule_prio"; fi
 }
 
 # Install the policy rules + kill-switch entries steering a set of addresses
@@ -1053,22 +1189,23 @@ vpngw_apply_addrs() {
     _u="$1"; _gw="$2"; _prio="$vpn_gateway_peer_rule_prio"
     _c4="$(printf '%s' "${3:--}" | tr '+' ' ')"; [ "$_c4" = "-" ] && _c4=""
     _c6="$(printf '%s' "${4:--}" | tr '+' ' ')"; [ "$_c6" = "-" ] && _c6=""
+    _bif="$wg_if"; [ "$_u" = "forward-from" ] && _bif="$wan_if"
     case "$_gw" in
         direct)
             for _c in $_c4; do
                 ip rule add from "$_c" lookup main priority "$_prio" || return 1
-                nft add element inet wg_gw direct_v4 "{ $_c }" || return 1
+                fw_set_add direct_v4 "$_c" || return 1
             done
             for _c in $_c6; do
                 ip -6 rule add from "$_c" lookup main priority "$_prio" || return 1
-                nft add element inet wg_gw direct_v6 "{ $_c }" || return 1
+                fw_set_add direct_v6 "$_c" || return 1
             done
             log "[VPNGW] '$_u' ($(echo $_c4 $_c6 | tr ' ' ',')) exits via the default route"
             return 0
             ;;
         block)
-            for _c in $_c4; do nft add element inet wg_gw v4_block "{ $_c }" || return 1; done
-            for _c in $_c6; do nft add element inet wg_gw v6_block "{ $_c }" || return 1; done
+            for _c in $_c4; do fw_block_add 4 "$_c" "$_bif" || return 1; done
+            for _c in $_c6; do fw_block_add 6 "$_c" "$_bif" || return 1; done
             log "[VPNGW] '$_u' ($(echo $_c4 $_c6 | tr ' ' ',')) is blocked"
             return 0
             ;;
@@ -1081,17 +1218,17 @@ vpngw_apply_addrs() {
     for _c in $_c4; do
         if [ "$_gw4" != "block" ]; then
             ip rule add from "$_c" lookup "$_table" priority "$_prio" || return 1
-            nft add element inet wg_gw "gw_${_gw}_v4" "{ $_c }" || return 1
+            fw_set_add "gw_${_gw}_v4" "$_c" || return 1
         else
-            nft add element inet wg_gw v4_block "{ $_c }" || return 1
+            fw_block_add 4 "$_c" "$_bif" || return 1
         fi
     done
     for _c in $_c6; do
         if [ "$_gw6" != "block" ]; then
             ip -6 rule add from "$_c" lookup "$_table" priority "$_prio" || return 1
-            nft add element inet wg_gw "gw_${_gw}_v6" "{ $_c }" || return 1
+            fw_set_add "gw_${_gw}_v6" "$_c" || return 1
         else
-            nft add element inet wg_gw v6_block "{ $_c }" || return 1
+            fw_block_add 6 "$_c" "$_bif" || return 1
         fi
     done
     log "[VPNGW] '$_u' ($(echo $_c4 $_c6 | tr ' ' ',')) routed via gateway '$_gw' (table $_table; v4=$_gw4 v6=$_gw6)"
@@ -1301,7 +1438,189 @@ $(vpngw_local_nexthop_rules | awk 'NF { print "        " $0 }')
 EOT
 }
 
+# ---- Kill switch, iptables backend ------------------------------------------
+# The same decisions as the nft chains above, as chains of the filter table:
+#   WG_GW      the guards (FORWARD jumps here first, then to WG_FWD, which
+#              accepts or drops). "accept" of the nft chain is RETURN here.
+#   WG_GW_SUB  the subnet default of a tunnel gateway
+#   WG_GW_NN   IPv6 only, without an IPv6 nat table: drops what the nft
+#              backend would masquerade toward a next-hop gateway
+#   WG_OUT, WG_IN, WG_LNH   sidecar mode (LOCAL_GATEWAY)
+# A next-hop gateway is checked by the interface that leads to it: iptables
+# cannot see a route's next-hop. Where gateway and WAN share an interface the
+# routing alone decides - every gateway table ends in an unreachable route
+# (table_fallback) and vpngw_selfcheck compares the kernel's answer.
+
+ipt_guard_rules() { # $1 = set, $2 = 4|6, $3 = gw token
+    if gw_is_dev "$3"; then _gd="$(gw_dev_of "$3")"; else _gd="$(gw_egress_dev "-$2" "$3")"; fi
+    [ -n "$_gd" ] && printf -- '-A WG_GW -m set --match-set wg.%s src -o %s -j RETURN\n' "$1" "$_gd"
+    printf -- '-A WG_GW -m set --match-set wg.%s src ! -o %s -j DROP\n' "$1" "$wg_if"
+}
+
+ipt_killswitch_rules() { # $1 = 4|6
+    _sub4="-"; _sub6="-"
+    if [ -f "$vpngw_state_dir/subnet" ]; then
+        read -r _sub4 _sub6 < "$vpngw_state_dir/subnet" || true
+        [ -n "$_sub4" ] || _sub4="-"
+        [ -n "$_sub6" ] || _sub6="-"
+    fi
+    if [ "$1" = 4 ]; then _kv="v4"; _ksub="$_sub4"; _knet="$vpn_subnet"
+    else _kv="v6"; _ksub="$_sub6"; _knet="$ipv6_subnet"; fi
+    [ "$1" = 6 ] && ! fw_nat6 && printf -- '-A WG_GW -j WG_GW_NN\n'
+    if [ -f "$vpngw_state_dir/gateways" ]; then
+        while read -r _name _tbl _g4 _g6; do
+            [ -n "$_name" ] || continue
+            if [ "$1" = 4 ]; then _kg="$_g4"; else _kg="$_g6"; fi
+            [ "$_kg" != "block" ] && ipt_guard_rules "gw_${_name}_$_kv" "$1" "$_kg"
+        done < "$vpngw_state_dir/gateways"
+    fi
+    printf -- '-A WG_GW -m set --match-set wg.direct_%s src -o %s -j RETURN\n' "$_kv" "$wan_if"
+    printf -- '-A WG_GW -m set --match-set wg.%s_block src -j DROP\n' "$_kv"
+    case "$_ksub" in
+        direct) : ;;
+        -)      [ "$1" = 6 ] && printf -- '-A WG_GW -i %s -j DROP\n' "$wg_if" ;;
+        block)  if [ "$1" = 4 ]; then printf -- '-A WG_GW -s %s -o %s -j DROP\n' "$_knet" "$wan_if"
+                else printf -- '-A WG_GW -i %s -j DROP\n' "$wg_if"; fi ;;
+        dev:*)  printf -- '-A WG_GW -i %s -s %s -j WG_GW_SUB\n' "$wg_if" "$_knet"
+                printf -- '-A WG_GW_SUB -o %s -j RETURN\n' "$(gw_dev_of "$_ksub")"
+                printf -- '-A WG_GW_SUB -o %s -j RETURN\n' "$wg_if"
+                printf -- '-A WG_GW_SUB -j DROP\n' ;;
+        *)      # next-hop gateway: provable only when it sits on another interface than the WAN
+                [ "$(gw_egress_dev "-$1" "$_ksub")" = "$wan_if" ] \
+                    || printf -- '-A WG_GW -s %s -o %s -j DROP\n' "$_knet" "$wan_if" ;;
+    esac
+    return 0
+}
+
+# What the nft backend masquerades toward next-hop gateways on WAN_IF
+# (vpngw_nat6_rules): $1 = chain, $2 = MASQUERADE (ip6 nat table) or DROP
+# (no such table: the traffic is cut off instead of leaving unmasqueraded)
+ipt_nat6_rules() {
+    _sub6="-"
+    if [ -f "$vpngw_state_dir/subnet" ]; then
+        read -r _sub4 _sub6 < "$vpngw_state_dir/subnet" || true
+        [ -n "$_sub6" ] || _sub6="-"
+    fi
+    printf -- '-A %s -m set --match-set wg.direct_v6 src -j RETURN\n' "$1"
+    if [ -f "$vpngw_state_dir/gateways" ]; then
+        while read -r _name _tbl _g4 _g6; do
+            [ -n "$_name" ] || continue
+            [ "$_g6" = "block" ] && continue
+            gw_is_dev "$_g6" && continue
+            printf -- '-A %s -m set --match-set wg.gw_%s_v6 src -o %s -j %s\n' "$1" "$_name" "$wan_if" "$2"
+        done < "$vpngw_state_dir/gateways"
+    fi
+    case "$_sub6" in
+        -|block|direct|dev:*) : ;;
+        *) printf -- '-A %s -s %s -o %s -j %s\n' "$1" "$ipv6_subnet" "$wan_if" "$2" ;;
+    esac
+}
+
+ipt_local_nexthop_rules() { # $1 = 4|6
+    _ln="$(gw_line "$local_gateway")"
+    [ -n "$_ln" ] || return 0
+    if [ "$1" = 4 ]; then _lg="$(printf '%s\n' "$_ln" | awk '{ print $3 }')"
+    else _lg="$(printf '%s\n' "$_ln" | awk '{ print $4 }')"; fi
+    case "${_lg:-block}" in
+        block|dev:*) ;;
+        *) _ld="$(gw_egress_dev "-$1" "$_lg")"
+           [ -n "$_ld" ] && printf -- '-A WG_LNH -o %s -j ACCEPT\n' "$_ld" ;;
+    esac
+    return 0
+}
+
+ipt_local_rules() { # $1 = 4|6
+    [ "$local_gateway" != "direct" ] || return 0
+    ipt_local_nexthop_rules "$1"
+    cat <<EOT
+-A WG_OUT -o lo -j ACCEPT
+-A WG_OUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+-A WG_OUT -o $wg_if -j ACCEPT
+-A WG_OUT -o wg-+ -j ACCEPT
+-A WG_OUT -j WG_LNH
+-A WG_OUT -p udp -m mark --mark $wg_fwmark -j ACCEPT
+-A WG_OUT -o $wan_if -p udp --dport 53 -m set --match-set wg.bootstrap_dns$1 dst -j ACCEPT
+-A WG_OUT -o $wan_if -p tcp --dport 53 -m set --match-set wg.bootstrap_dns$1 dst -j ACCEPT
+-A WG_IN -i lo -j ACCEPT
+-A WG_IN -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+-A WG_IN -i $wg_if -j ACCEPT
+-A WG_IN -i wg-+ -j ACCEPT
+EOT
+    # multiport takes 15 ports a rule
+    {
+        printf '%s\n' "$listen_port"
+        for _f in "$peers_dir"/*/port; do [ -f "$_f" ] && cat "$_f"; done 2>/dev/null
+    } | sed '/^$/d' | paste -sd' ' - | tr ' ' '\n' | awk '
+        { p = p (p == "" ? "" : ",") $1; if (++n == 15) { print p; p = ""; n = 0 } }
+        END { if (p != "") print p }' | while read -r _pl; do
+        printf -- '-A WG_IN -p udp -m multiport --dports %s -j ACCEPT\n' "$_pl"
+    done
+    if [ "$1" = 6 ]; then
+        for _t in 135 136 133; do printf -- '-A WG_OUT -p ipv6-icmp --icmpv6-type %s -j ACCEPT\n' "$_t"; done
+        for _t in 135 136 134; do printf -- '-A WG_IN -p ipv6-icmp --icmpv6-type %s -j ACCEPT\n' "$_t"; done
+    fi
+    cat <<EOT
+-A WG_OUT -o $wan_if -m set --match-set wg.lan$1 dst -j ACCEPT
+-A WG_OUT -j DROP
+-A WG_IN -i $wan_if -m set --match-set wg.lan$1 src -j ACCEPT
+-A WG_IN -j DROP
+EOT
+}
+
+# Restore text for the kill-switch chains of one family. $2 = "reload":
+# only the chains that carry a next-hop or an interface derived from one
+ipt_killswitch_text() { # $1 = 4|6, $2 = load|reload
+    echo '*filter'
+    echo ':WG_GW - [0:0]'
+    echo ':WG_GW_SUB - [0:0]'
+    [ "$1" = 6 ] && ! fw_nat6 && echo ':WG_GW_NN - [0:0]'
+    if [ "$local_gateway" != "direct" ]; then
+        echo ':WG_LNH - [0:0]'
+        [ "$2" = "load" ] && { echo ':WG_OUT - [0:0]'; echo ':WG_IN - [0:0]'; }
+    fi
+    ipt_killswitch_rules "$1"
+    [ "$1" = 6 ] && ! fw_nat6 && ipt_nat6_rules WG_GW_NN DROP
+    if [ "$2" = "load" ]; then ipt_local_rules "$1"; else [ "$local_gateway" != "direct" ] && ipt_local_nexthop_rules "$1"; fi
+    echo 'COMMIT'
+    if [ "$1" = 6 ] && fw_nat6 && [ "$2" = "load" ]; then
+        echo '*nat'
+        echo ':WG_GW_NAT - [0:0]'
+        ipt_nat6_rules WG_GW_NAT MASQUERADE
+        echo 'COMMIT'
+    fi
+    return 0
+}
+
+ipt_load_killswitch() {
+    # the sets first: the rules name them
+    if [ -f "$vpngw_state_dir/gateways" ]; then
+        while read -r _name _tbl _g4 _g6; do
+            [ -n "$_name" ] || continue
+            [ "$_g4" != "block" ] && { ipset_make "gw_${_name}_v4" inet || return 1; }
+            [ "$_g6" != "block" ] && { ipset_make "gw_${_name}_v6" inet6 || return 1; }
+        done < "$vpngw_state_dir/gateways"
+    fi
+    for _s in direct_v4 v4_block lan4 bootstrap_dns4; do ipset_make "$_s" inet || return 1; done
+    for _s in direct_v6 v6_block lan6 bootstrap_dns6; do ipset_make "$_s" inet6 || return 1; done
+    for _fam in $(ipt_families); do
+        ipt_killswitch_text "$_fam" load | ipt_restore "$_fam" || return 1
+        if [ "$local_gateway" != "direct" ]; then
+            ipt_jump "$_fam" filter OUTPUT WG_OUT || return 1
+            ipt_jump "$_fam" filter INPUT WG_IN || return 1
+        fi
+    done
+    return 0
+}
+
 vpngw_load_killswitch() {
+    if [ "$fw_backend" != "nft" ]; then
+        ipt_load_killswitch || return 1
+        split_list "$network" | fw_set_add_all lan4 || return 1
+        split_list "$network6" | fw_set_add_all lan6 || return 1
+        bootstrap_nameservers | grep -v ':' | fw_set_add_all bootstrap_dns4 || return 1
+        bootstrap_nameservers | grep ':' | grep -v '%' | fw_set_add_all bootstrap_dns6 || return 1
+        return 0
+    fi
     _sets="$(vpngw_killswitch_sets)"
     _rules="$(vpngw_killswitch_rules)"
     _nat6="$(vpngw_nat6_rules)"
@@ -1337,6 +1656,12 @@ EOT
 # transaction (sets and membership untouched): the forward chain, and in
 # sidecar mode the local_nexthop chain
 vpngw_reload_killswitch() {
+    if [ "$fw_backend" != "nft" ]; then
+        for _fam in $(ipt_families); do
+            ipt_killswitch_text "$_fam" reload | ipt_restore "$_fam" || return 1
+        done
+        return 0
+    fi
     _rules="$(vpngw_killswitch_rules)"
     _lrules=""
     [ "$local_gateway" != "direct" ] && _lrules="flush chain inet wg_gw local_nexthop
@@ -1346,6 +1671,84 @@ flush chain inet wg_gw forward
 $(printf '%s' "$_rules" | awk 'NF { print "add rule inet wg_gw forward " $0 }')
 $_lrules
 EOT
+}
+
+# ---- Self-check of the gateway routing ---------------------------------------
+# Asks the kernel where a packet of every gateway-mapped source would go and
+# compares the answer with the gateway it is mapped to. A source whose route
+# leads anywhere else is blocked until the next wg-reload puts it right. This
+# is the check of the outcome that the iptables backend cannot make in the
+# firewall (no next-hop match); it runs on both backends. "No route" answers
+# (unreachable, prohibit, an interface that is not there yet) are fail-closed
+# and fine. Caller holds the lock.
+
+# 0 = leads to the gateway or nowhere, 1 = leads somewhere else
+# $1 = 4|6, $2 = source address, $3 = interface it arrives on, $4 = gw token
+route_matches_gw() {
+    if [ "$1" = 4 ]; then _rm="$(ip -4 route get "$PROBE_TEST4" from "$2" iif "$3" 2>/dev/null | head -n 1)"
+    else _rm="$(ip -6 route get "$PROBE_TEST6" from "$2" iif "$3" 2>/dev/null | head -n 1)"; fi
+    case "$_rm" in ""|unreachable*|prohibit*|blackhole*|local*) return 0 ;; esac
+    if gw_is_dev "$4"; then
+        case " $_rm " in *" dev $(gw_dev_of "$4") "*) return 0 ;; esac
+    else
+        case " $_rm " in *" via $4 "*) return 0 ;; esac
+    fi
+    return 1
+}
+
+vpngw_selfcheck() {
+    [ -d "$vpngw_state_dir/applied" ] || return 0
+    _sc_bad=0
+    for _sc_f in "$vpngw_state_dir"/applied/*; do
+        [ -f "$_sc_f" ] || continue
+        _sc_n="${_sc_f##*/}"
+        read -r _sc_gw _sc_a4 _sc_a6 < "$_sc_f" || continue
+        case "$_sc_gw" in direct|block|"") continue ;; esac
+        _sc_line="$(gw_line "$_sc_gw")"
+        [ -n "$_sc_line" ] || continue
+        _sc_g4="$(printf '%s\n' "$_sc_line" | awk '{ print $3 }')"; _sc_g6="$(printf '%s\n' "$_sc_line" | awk '{ print $4 }')"
+        _sc_if="$wg_if"; [ "$_sc_n" = "_forward_from" ] && _sc_if="$wan_if"
+        _sc_why=""
+        if [ "$_sc_g4" != "block" ]; then
+            for _sc_c in $(printf '%s' "${_sc_a4:--}" | tr '+' ' '); do
+                [ "$_sc_c" = "-" ] && continue
+                route_matches_gw 4 "${_sc_c%/*}" "$_sc_if" "$_sc_g4" || { _sc_why="$_sc_c -> $_rm"; break; }
+            done
+        fi
+        if [ -z "$_sc_why" ] && [ "$_sc_g6" != "block" ] && ipv6_available; then
+            for _sc_c in $(printf '%s' "${_sc_a6:--}" | tr '+' ' '); do
+                [ "$_sc_c" = "-" ] && continue
+                route_matches_gw 6 "${_sc_c%/*}" "$_sc_if" "$_sc_g6" || { _sc_why="$_sc_c -> $_rm"; break; }
+            done
+        fi
+        [ -n "$_sc_why" ] || continue
+        _sc_bad=$((_sc_bad + 1))
+        log_error "[VPNGW-CHECK] '$_sc_n' is mapped to gateway '$_sc_gw' but its route leads elsewhere ($_sc_why); blocking it"
+        vpngw_cleanup_addrs "$_sc_a4" "$_sc_a6"
+        if vpngw_apply_addrs "$_sc_n" block "$_sc_a4" "$_sc_a6"; then
+            printf 'block %s %s\n' "$_sc_a4" "$_sc_a6" > "$_sc_f"
+        else
+            log_error "[VPNGW-CHECK] could not block '$_sc_n'"
+        fi
+    done
+    # the container's own traffic in sidecar mode: reported only - nothing
+    # short of a restart would bring it back
+    if [ -f "$vpngw_state_dir/local" ]; then
+        read -r _sc_gw _ < "$vpngw_state_dir/local" || _sc_gw=""
+        _sc_g4="$(gw_line "$_sc_gw" | awk '{ print $3 }')"
+        if [ -n "$_sc_g4" ] && [ "$_sc_g4" != "block" ]; then
+            _rm="$(ip -4 route get "$PROBE_TEST4" 2>/dev/null | head -n 1)"
+            _sc_ok=0
+            case "$_rm" in ""|unreachable*|prohibit*|blackhole*) _sc_ok=1 ;; esac
+            if gw_is_dev "$_sc_g4"; then case " $_rm " in *" dev $(gw_dev_of "$_sc_g4") "*) _sc_ok=1 ;; esac
+            else case " $_rm " in *" via $_sc_g4 "*) _sc_ok=1 ;; esac; fi
+            if [ "$_sc_ok" = 0 ]; then
+                _sc_bad=$((_sc_bad + 1))
+                log_error "[VPNGW-CHECK] local traffic should exit via '$_sc_gw' but its route leads elsewhere ($_rm); restart the container"
+            fi
+        fi
+    fi
+    [ "$_sc_bad" = 0 ]
 }
 
 # ---- Re-resolution (DNS-named next-hops, upstream endpoints) -------------------
@@ -1588,12 +1991,32 @@ probe_cleanup() {
     while [ "$_pc_n" -lt 8 ] && ip rule del priority "$PROBE_PRIO" 2>/dev/null; do _pc_n=$((_pc_n + 1)); done
     _pc_n=0
     while [ "$_pc_n" -lt 8 ] && ip -6 rule del priority "$PROBE_PRIO" 2>/dev/null; do _pc_n=$((_pc_n + 1)); done
-    nft delete table inet "$PROBE_TABLE" 2>/dev/null || true
+    if [ "$fw_backend" = "nft" ]; then
+        nft delete table inet "$PROBE_TABLE" 2>/dev/null || true
+    else
+        for _pc_f in $(ipt_families); do
+            ipt_drop_chain "$_pc_f" mangle OUTPUT "$PROBE_TABLE"
+            { [ "$_pc_f" = 4 ] || fw_nat6; } && ipt_drop_chain "$_pc_f" nat POSTROUTING "$PROBE_TABLE"
+        done
+    fi
     PROBE_ARMED=0
 }
 
 probe_arm() {
     [ "$PROBE_ARMED" = 1 ] && return 0
+    if [ "$fw_backend" != "nft" ]; then
+        # chains named like the nft table; the IPv6 masquerade only with an ip6 nat table
+        for _pa_f in $(ipt_families); do
+            {
+                printf '*mangle\n:%s - [0:0]\nCOMMIT\n' "$PROBE_TABLE"
+                { [ "$_pa_f" = 4 ] || fw_nat6; } && printf '*nat\n:%s - [0:0]\nCOMMIT\n' "$PROBE_TABLE"
+            } | ipt_restore "$_pa_f" || return 1
+            ipt_jump "$_pa_f" mangle OUTPUT "$PROBE_TABLE" || return 1
+            { [ "$_pa_f" = 4 ] || fw_nat6; } && { ipt_jump "$_pa_f" nat POSTROUTING "$PROBE_TABLE" || return 1; }
+        done
+        PROBE_ARMED=1
+        return 0
+    fi
     nft -f - <<EOT || return 1
 table inet $PROBE_TABLE {
     chain output {
@@ -1608,12 +2031,27 @@ EOT
 }
 
 probe_rules_clear() {
+    if [ "$fw_backend" != "nft" ]; then
+        for _pr_f in $(ipt_families); do
+            ipt "$_pr_f" -t mangle -F "$PROBE_TABLE" 2>/dev/null
+            { [ "$_pr_f" = 4 ] || fw_nat6; } && ipt "$_pr_f" -t nat -F "$PROBE_TABLE" 2>/dev/null
+        done
+        return 0
+    fi
     nft flush chain inet "$PROBE_TABLE" output 2>/dev/null
     nft flush chain inet "$PROBE_TABLE" postrouting 2>/dev/null
 }
 
 probe_set_mark() { # $1 = family 4|6, $2 = mark
     probe_rules_clear
+    if [ "$fw_backend" != "nft" ]; then
+        if [ "$1" = 4 ]; then _pm_d="$PROBE_TEST4"; else _pm_d="$PROBE_TEST6"; ipv6_available || return 1; fi
+        ipt "$1" -t mangle -A "$PROBE_TABLE" -d "$_pm_d" -p tcp --dport 443 -j MARK --set-mark "$2" || return 1
+        if [ "$1" = 4 ] || fw_nat6; then
+            ipt "$1" -t nat -A "$PROBE_TABLE" -d "$_pm_d" -m mark --mark "$2" -j MASQUERADE || return 1
+        fi
+        return 0
+    fi
     if [ "$1" = 4 ]; then
         nft add rule inet "$PROBE_TABLE" output ip daddr "$PROBE_TEST4" tcp dport 443 meta mark set "$2" \
             && nft add rule inet "$PROBE_TABLE" postrouting ip daddr "$PROBE_TEST4" meta mark "$2" masquerade

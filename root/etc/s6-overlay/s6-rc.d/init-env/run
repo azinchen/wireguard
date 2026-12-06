@@ -40,6 +40,67 @@ else
 fi
 echo "$has_ipv6" > "$has_ipv6_file"
 
+# ---- Firewall backend ----------------------------------------------------------
+# nftables where the kernel has it, iptables-legacy + ipset otherwise (NAS
+# kernels are built without nf_tables). FIREWALL_BACKEND=nft|iptables forces one.
+nft_works() {
+    nft add table inet wg_probe 2>/dev/null || return 1
+    nft delete table inet wg_probe 2>/dev/null
+    return 0
+}
+ipt_works() { # the three tables and the address sets the rules need
+    iptables-legacy -w 5 -t filter -S FORWARD >/dev/null 2>&1 \
+        && iptables-legacy -w 5 -t nat -S POSTROUTING >/dev/null 2>&1 \
+        && iptables-legacy -w 5 -t mangle -S FORWARD >/dev/null 2>&1 \
+        && ipset -exist create wg.probe hash:net >/dev/null 2>&1 \
+        && ipset destroy wg.probe >/dev/null 2>&1
+}
+case "$firewall_backend" in
+    auto)     if nft_works; then fw_backend=nft
+              elif ipt_works; then fw_backend=iptables
+              else fatal "no usable firewall: the host kernel has neither nftables nor iptables with ipset. On a NAS load the modules on the host first (ip_tables, iptable_filter, iptable_nat, iptable_mangle, ip_set, ip_set_hash_net, xt_set)"; fi ;;
+    nft)      nft_works || fatal "FIREWALL_BACKEND=nft, but nftables does not work on this host"
+              fw_backend=nft ;;
+    iptables) ipt_works || fatal "FIREWALL_BACKEND=iptables, but iptables-legacy with ipset does not work on this host (modules ip_tables, iptable_filter, iptable_nat, iptable_mangle, ip_set, ip_set_hash_net, xt_set)"
+              fw_backend=iptables ;;
+    *)        fatal "FIREWALL_BACKEND must be auto, nft or iptables (got '$firewall_backend')" ;;
+esac
+echo "$fw_backend" > "$state_dir/fw_backend"
+echo 1 > "$state_dir/fw_nat6"
+if [ "$fw_backend" = "iptables" ]; then
+    if [ "$firewall_backend" = "iptables" ]; then log "[$SCRIPT_NAME] Firewall backend: iptables-legacy with ipset (FIREWALL_BACKEND=iptables)"
+    else log "[$SCRIPT_NAME] Firewall backend: iptables-legacy with ipset (kernel $(uname -r) has no nftables)"; fi
+    if [ "$has_ipv6" = 1 ]; then
+        if ip6tables-legacy -w 5 -t filter -S FORWARD >/dev/null 2>&1 && ip6tables-legacy -w 5 -t mangle -S FORWARD >/dev/null 2>&1; then
+            if ! ip6tables-legacy -w 5 -t nat -S POSTROUTING >/dev/null 2>&1; then
+                echo 0 > "$state_dir/fw_nat6"
+                log_error "[$SCRIPT_NAME] Warning: the host kernel has no IPv6 NAT table: IPv6 cannot be masqueraded (IPV6_NAT, GATEWAY_NAT6, IPv6 next-hop gateways); IPv6 that would need it is dropped"
+            fi
+        else
+            # No ip6tables: nothing could filter IPv6, so it is cut off for the
+            # whole container - by sysctl, or by a rule that prohibits every
+            # IPv6 lookup after the local table. Never left unfiltered.
+            for _f in /proc/sys/net/ipv6/conf/*/disable_ipv6; do { echo 1 > "$_f"; } 2>/dev/null || true; done
+            _v6_on=0
+            for _f in /proc/sys/net/ipv6/conf/*/disable_ipv6; do
+                case "$_f" in */all/*|*/default/*|*/lo/*) continue ;; esac
+                [ "$(cat "$_f" 2>/dev/null)" = "0" ] && _v6_on=1
+            done
+            if [ "$_v6_on" = 1 ]; then
+                ip -6 rule del prohibit priority 1 2>/dev/null || true
+                ip -6 rule add prohibit priority 1 2>/dev/null \
+                    || fatal "ip6tables does not work on this host and IPv6 cannot be switched off for the container; load ip6_tables, ip6table_filter and ip6table_mangle on the host, or start the container without IPv6"
+            fi
+            has_ipv6=0
+            echo 0 > "$has_ipv6_file"
+            echo 0 > "$state_dir/fw_nat6"
+            log_error "[$SCRIPT_NAME] Warning: ip6tables does not work on this host (modules ip6_tables, ip6table_filter, ip6table_mangle): IPv6 is switched off for the container"
+        fi
+    fi
+else
+    log "[$SCRIPT_NAME] Firewall backend: nftables"
+fi
+
 # ---- Numbers and CIDRs ------------------------------------------------------
 is_cidr4 "$vpn_subnet" && [ "${vpn_subnet#*/}" -le 30 ] || fatal "VPN_SUBNET must be an IPv4 CIDR no smaller than /30 (got '$vpn_subnet')"
 is_cidr4 "$exit_subnet" && [ "${exit_subnet#*/}" -le 30 ] || fatal "EXIT_SUBNET must be an IPv4 CIDR no smaller than /30 (got '$exit_subnet')"
@@ -54,6 +115,7 @@ is_number "$wg_mtu" && [ "$wg_mtu" -ge 1280 ] && [ "$wg_mtu" -le 65535 ] || fata
 is_number "$peer_keepalive" || fatal "PEER_KEEPALIVE must be a number of seconds (got '$peer_keepalive')"
 is_number "$upstream_handshake_timeout" || fatal "UPSTREAM_HANDSHAKE_TIMEOUT must be a number of seconds"
 is_number "$vpn_gateway_table" && is_number "$vpn_gateway_rule_prio" && is_number "$vpn_gateway_peer_rule_prio" && is_number "$local_gateway_rule_prio" \
+    && is_number "$vpn_local_rule_prio" && [ "$vpn_local_rule_prio" -gt 20 ] \
     || fatal "VPN_GATEWAY_TABLE / *_RULE_PRIO must be numbers"
 [ "$vpn_gateway_peer_rule_prio" -lt "$vpn_gateway_rule_prio" ] || fatal "VPN_GATEWAY_PEER_RULE_PRIO ($vpn_gateway_peer_rule_prio) must be below VPN_GATEWAY_RULE_PRIO ($vpn_gateway_rule_prio)"
 [ "$local_gateway_rule_prio" -gt "$vpn_gateway_rule_prio" ] || fatal "LOCAL_GATEWAY_RULE_PRIO ($local_gateway_rule_prio) must be above VPN_GATEWAY_RULE_PRIO ($vpn_gateway_rule_prio)"
@@ -129,5 +191,5 @@ if [ "$local_gateway" != "direct" ]; then
     fi
 fi
 
-log "[$SCRIPT_NAME] subnet=$vpn_subnet port=$listen_port wan=$wan_if mtu=$wg_mtu ipv6=$has_ipv6 local_gateway=$local_gateway"
+log "[$SCRIPT_NAME] subnet=$vpn_subnet port=$listen_port wan=$wan_if mtu=$wg_mtu ipv6=$has_ipv6 firewall=$fw_backend local_gateway=$local_gateway"
 log "[$SCRIPT_NAME] Environment validated"

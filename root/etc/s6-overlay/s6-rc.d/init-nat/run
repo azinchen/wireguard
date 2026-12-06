@@ -4,6 +4,9 @@
 # Forwarding sysctls, the forward/NAT table (inet wg), the MSS clamp and the
 # TTL rewrite. Installed before any WireGuard interface exists: the forward
 # chain is policy drop, so nothing can leak while the rest comes up.
+# Every block exists twice: as nft tables, and as iptables chains with the
+# same rules for kernels without nftables (see "Firewall backend" in
+# backend-functions).
 
 set -eu
 
@@ -35,10 +38,7 @@ fi
 # An upstream sidecar may sit on a different interface than the WAN (e.g. a
 # bridge while the WAN is a macvlan). Forward and masquerade via each such
 # interface too.
-gw_dev() { # $1 = -4|-6, $2 = IP -> egress interface
-    ip "$1" route get "$2" 2>/dev/null \
-        | awk '{for (i = 1; i < NF; i++) if ($i == "dev") {print $(i + 1); exit}}'
-}
+gw_dev() { gw_egress_dev "$1" "$2"; } # $1 = -4|-6, $2 = IP -> egress interface
 gw_addrs() { # every next-hop IP of a family ($1 = -4|-6) across default + named gateways
     if [ "$1" = "-6" ]; then _def="$vpn_gateway6"; _col=3; else _def="$vpn_gateway"; _col=2; fi
     {
@@ -108,6 +108,7 @@ fwd_rules="$fwd_rules
         iifname \"$wan_if\" ip6 saddr @gw_clients6 oifname \"wg-*\" accept
         iifname \"$wan_if\" ip saddr @gw_clients4 oifname \"$wan_if\" accept"
 
+if [ "$fw_backend" = "nft" ]; then
 nft delete table inet wg 2>/dev/null || true
 nft -f - <<EOT
 table inet wg {
@@ -121,6 +122,67 @@ table inet wg {
     }
 }
 EOT
+else
+    # iptables backend. FORWARD: the kill-switch guards (WG_GW, filled by
+    # init-vpngw), then WG_FWD, which accepts or drops. WG_NN (IPv6 without a
+    # nat table) drops what would have been masqueraded.
+    ipset_make gw_clients4 inet
+    ipset_make gw_clients6 inet6
+    ipt_forward_nat() { # $1 = 4|6
+        echo '*filter'
+        echo ':WG_GW - [0:0]'
+        echo ':WG_FWD - [0:0]'
+        [ "$1" = 6 ] && ! fw_nat6 && echo ':WG_NN - [0:0]'
+        echo '-A WG_FWD -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT'
+        echo "-A WG_FWD -i $wg_if -o $wan_if -j ACCEPT"
+        echo "-A WG_FWD -i $wg_if -o wg-+ -j ACCEPT"
+        [ "$peer_to_peer" = "true" ] && echo "-A WG_FWD -i $wg_if -o $wg_if -j ACCEPT"
+        for dev in $gw_ifs; do
+            echo "-A WG_FWD -i $wg_if -o $dev -j ACCEPT"
+            [ "$1" = 4 ] && echo "-A WG_FWD -m set --match-set wg.gw_clients4 src -o $dev -j ACCEPT"
+        done
+        echo "-A WG_FWD -i $wan_if -m set --match-set wg.gw_clients$1 src -o wg-+ -j ACCEPT"
+        [ "$1" = 4 ] && echo "-A WG_FWD -i $wan_if -m set --match-set wg.gw_clients4 src -o $wan_if -j ACCEPT"
+        echo '-A WG_FWD -j DROP'
+        # the masquerade rules; for IPv6 without a nat table the same matches drop
+        if [ "$1" = 4 ]; then
+            echo 'COMMIT'
+            echo '*nat'
+            echo ':WG_NAT - [0:0]'
+            echo "-A WG_NAT -s $vpn_subnet -o $wan_if -j MASQUERADE"
+            for dev in $gw_ifs; do
+                echo "-A WG_NAT -s $vpn_subnet -o $dev -j MASQUERADE"
+                echo "-A WG_NAT -m set --match-set wg.gw_clients4 src -o $dev -j MASQUERADE"
+            done
+            echo '-A WG_NAT -o wg-+ -j MASQUERADE'
+            echo 'COMMIT'
+            return 0
+        fi
+        if fw_nat6; then
+            _c=WG_NAT; _t=MASQUERADE
+            echo 'COMMIT'
+            echo '*nat'
+            echo ':WG_GW_NAT - [0:0]'
+            echo ':WG_NAT - [0:0]'
+        else
+            _c=WG_NN; _t=DROP
+        fi
+        [ "$ipv6_nat" = "1" ] && echo "-A $_c -s $ipv6_subnet -o $wan_if -j $_t"
+        for dev in $gw_ifs; do echo "-A $_c -s $ipv6_subnet -o $dev -j $_t"; done
+        [ "$gateway_nat6" = "true" ] && echo "-A $_c -o wg-+ -j $_t"
+        echo 'COMMIT'
+    }
+    for fam in $(ipt_families); do
+        ipt_forward_nat "$fam" | ipt_restore "$fam"
+        [ "$fam" = 6 ] && ! fw_nat6 && ipt_jump 6 filter FORWARD WG_NN
+        ipt_jump "$fam" filter FORWARD WG_GW
+        ipt_jump "$fam" filter FORWARD WG_FWD
+        if [ "$fam" = 4 ] || fw_nat6; then
+            [ "$fam" = 6 ] && ipt_jump 6 nat POSTROUTING WG_GW_NAT
+            ipt_jump "$fam" nat POSTROUTING WG_NAT
+        fi
+    done
+fi
 
 # FORWARD_FROM clients (sidecar role). "auto" = the kernel-connected prefixes of WAN_IF
 if [ -n "$forward_from$forward_from6" ]; then
@@ -128,15 +190,17 @@ if [ -n "$forward_from$forward_from6" ]; then
     case "$c4" in *auto*) c4="$(printf '%s\n' "$c4" | grep -vx auto; ip -4 route show dev "$wan_if" proto kernel | awk '{ print $1 }')" ;; esac
     c6="$(split_list "$forward_from6")"
     case "$c6" in *auto*) c6="$(printf '%s\n' "$c6" | grep -vx auto; ip -6 route show dev "$wan_if" proto kernel 2>/dev/null | awk '{ print $1 }' | grep -v '^fe80')" ;; esac
-    l4="$(printf '%s\n' "$c4" | nft_set_literal || true)"
-    l6="$(printf '%s\n' "$c6" | nft_set_literal || true)"
-    [ -n "$l4" ] && nft add element inet wg gw_clients4 "$l4"
-    [ -n "$l6" ] && nft add element inet wg gw_clients6 "$l6"
+    printf '%s\n' "$c4" | fw_set_add_all gw_clients4
+    printf '%s\n' "$c6" | fw_set_add_all gw_clients6
     printf '%s\n' "$c4" | sed '/^$/d' > "$state_dir/forward_from4"
     printf '%s\n' "$c6" | sed '/^$/d' > "$state_dir/forward_from6"
     log "[$SCRIPT_NAME] Sidecar clients: v4=[$(printf '%s ' $c4 | sed 's/ $//')] v6=[$(printf '%s ' $c6 | sed 's/ $//')]"
 fi
-log "[$SCRIPT_NAME] Forward/NAT table installed (inet wg): $vpn_subnet -> $wan_if$gw_ifs, tunnels masqueraded"
+if [ "$fw_backend" = "nft" ]; then
+    log "[$SCRIPT_NAME] Forward/NAT table installed (inet wg): $vpn_subnet -> $wan_if$gw_ifs, tunnels masqueraded"
+else
+    log "[$SCRIPT_NAME] Forward/NAT chains installed (iptables WG_FWD, WG_NAT): $vpn_subnet -> $wan_if$gw_ifs, tunnels masqueraded"
+fi
 
 # ---- MSS clamp ---------------------------------------------------------------------
 # Forwarded TCP SYNs are clamped on every egress: to each interface's MTU by
@@ -161,6 +225,36 @@ mss_rules() { # $1 = iifname|oifname
         fi
     done
 }
+# iptables: the TCPMSS target only ever lowers the option, which is the nft
+# rules' "larger than" test; 40 header bytes for IPv4, 60 for IPv6
+ipt_mss() { # $1 = 4|6
+    if [ "$1" = 4 ]; then _hdr=40; else _hdr=60; fi
+    echo '*mangle'
+    echo ':WG_MSS_POST - [0:0]'
+    echo ':WG_MSS_PRE - [0:0]'
+    for dev in $wan_if $gw_ifs; do
+        if [ -n "$tcp_mss" ]; then _m="$tcp_mss"
+        else _mtu="$(cat "/sys/class/net/$dev/mtu" 2>/dev/null)" || continue; _m=$((_mtu - _hdr)); fi
+        echo "-A WG_MSS_POST -o $dev -p tcp --tcp-flags SYN SYN -j TCPMSS --set-mss $_m"
+        echo "-A WG_MSS_PRE -i $dev -p tcp --tcp-flags SYN SYN -j TCPMSS --set-mss $_m"
+    done
+    for pat in "$wg_if" "wg-+"; do
+        if [ -n "$tcp_mss" ]; then _m="$tcp_mss"; else _m=$((wg_mtu - _hdr)); fi
+        echo "-A WG_MSS_POST -o $pat -p tcp --tcp-flags SYN SYN -j TCPMSS --set-mss $_m"
+        echo "-A WG_MSS_PRE -i $pat -p tcp --tcp-flags SYN SYN -j TCPMSS --set-mss $_m"
+    done
+    echo 'COMMIT'
+}
+if [ "$fw_backend" != "nft" ]; then
+    for fam in $(ipt_families); do
+        if ipt_mss "$fam" | ipt_restore "$fam"; then
+            ipt_jump "$fam" mangle POSTROUTING WG_MSS_POST
+            ipt_jump "$fam" mangle PREROUTING WG_MSS_PRE
+        else
+            log_error "[$SCRIPT_NAME] Warning: MSS clamp rules failed to load (IPv$fam)"
+        fi
+    done
+else
 nft delete table inet wg_mss 2>/dev/null || true
 nft -f - <<EOT || log_error "[$SCRIPT_NAME] Warning: MSS clamp rules failed to load"
 table inet wg_mss {
@@ -174,6 +268,7 @@ $(mss_rules iifname | awk 'NF { print "        " $0 }')
     }
 }
 EOT
+fi
 log "[$SCRIPT_NAME] MSS clamp installed (${tcp_mss:-interface MTU})"
 
 # ---- TTL / hop-limit normalization (TTL_SET) ---------------------------------------
@@ -185,7 +280,31 @@ log "[$SCRIPT_NAME] MSS clamp installed (${tcp_mss:-interface MTU})"
 # keep their TTL; in postrouting the source-set and wg-* rules matched those
 # too (a traceroute from the container saw one hop). The kernel decrements the
 # TTL before this hook, so the value set here is the one on the wire.
-if [ -n "$ttl_set" ]; then
+# iptables backend: a NAS kernel has no TTL target. The rewrite is then skipped
+# with a warning and the container goes on without it - on such a host the
+# setting cannot work at all, and nothing else depends on it.
+ipt_ttl() { # $1 = 4|6
+    if [ "$1" = 4 ]; then _t="TTL --ttl-set $ttl_set"; else _t="HL --hl-set $ttl_set"; fi
+    echo '*mangle'
+    echo ':WG_TTL - [0:0]'
+    for dev in $wan_if $gw_ifs; do
+        echo "-A WG_TTL -i $wg_if -o $dev -j $_t"
+        [ "$1" = 4 ] && echo "-A WG_TTL -m set --match-set wg.gw_clients4 src -o $dev -j $_t"
+    done
+    echo "-A WG_TTL -o wg-+ -j $_t"
+    echo 'COMMIT'
+}
+if [ -n "$ttl_set" ] && [ "$fw_backend" != "nft" ]; then
+    for fam in $(ipt_families); do
+        [ "$fam" = 6 ] && [ "$ipv6_forward" != "1" ] && continue
+        if ipt_ttl "$fam" 2>/dev/null | ipt_restore "$fam" 2>/dev/null; then
+            ipt_jump "$fam" mangle FORWARD WG_TTL
+            log "[$SCRIPT_NAME] TTL/hop-limit of forwarded traffic set to $ttl_set on egress (IPv$fam)"
+        else
+            log_error "[$SCRIPT_NAME] Warning: TTL_SET=$ttl_set is not available: the host kernel cannot rewrite the TTL (IPv$fam); forwarded traffic keeps its own"
+        fi
+    done
+elif [ -n "$ttl_set" ]; then
     ttl_rules=""
     for dev in $wan_if $gw_ifs; do
         ttl_rules="$ttl_rules
