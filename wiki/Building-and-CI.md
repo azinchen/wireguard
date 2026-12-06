@@ -72,7 +72,7 @@ Packages that come with the base image (`busybox`, OpenSSL's `libcrypto3`/`libss
 | `ci-scripts` | push / PR that changes `scripts/` | Tests of the package updater |
 | `wiki-publish` | tag push, manual | Mirrors the repository's `wiki/` folder into the GitHub wiki, so the published wiki always matches the latest release |
 
-Dependabot keeps the GitHub Actions versions current with weekly PRs. Platform matrix for `main` and releases: `linux/386, linux/amd64, linux/arm/v6, linux/arm/v7, linux/arm64`. `linux/riscv64` (published up to 0.9.1) was dropped: Alpine builds its riscv64 packages and the official `alpine` Docker image on slower hardware, so they land hours to days after the other architectures and repeatedly blocked the multi-arch build. The Dockerfile still supports it for local builds (`docker buildx build --platform linux/riscv64 .`).
+Dependabot keeps the GitHub Actions versions current with weekly PRs. Platform matrix for `main` and releases: `linux/386, linux/amd64, linux/arm/v6, linux/arm/v7, linux/arm64, linux/riscv64`. `linux/riscv64` was not published from 0.9.2 to 1.0.0: Alpine builds its riscv64 packages and the official `alpine` Docker image on slower hardware, so they land hours to days after the other architectures, and that used to block the multi-arch build. It no longer does: the Alpine bump waits until the new tag has an image for every platform, and the package pins can differ per architecture (see [Version pinning](#version-pinning)).
 
 ### Bot PR labels
 
