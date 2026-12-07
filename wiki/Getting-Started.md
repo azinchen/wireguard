@@ -9,23 +9,7 @@
 
 ### On a NAS (Synology and similar)
 
-NAS kernels (Synology DSM on 4.4 and on 5.10 alike) are built without nftables and without WireGuard. The image then runs on `wireguard-go` and programs the firewall with iptables-legacy and ipset; it chooses this by itself and says so in the log (`Firewall backend: iptables-legacy with ipset`). A container cannot load kernel modules, so load them on the host once per boot (a boot-up task run as root):
-
-```bash
-for m in tun ip6_tables ip6table_filter ip6table_mangle ip_set ip_set_hash_net xt_set; do /sbin/modprobe "$m"; done
-```
-
-and give the container the tun device (`devices: [/dev/net/tun]`). If the device node is missing, create it in the same task: `mkdir -p /dev/net; [ -c /dev/net/tun ] || mknod /dev/net/tun c 10 200; chmod 600 /dev/net/tun`.
-
-What such a kernel cannot do, and what the image does instead:
-
-| Missing in the kernel | Effect |
-|---|---|
-| TTL / hop-limit target | `TTL_SET` is skipped with a warning; forwarded traffic keeps its own TTL |
-| IPv6 NAT table | IPv6 cannot be masqueraded: `IPV6_NAT`, `GATEWAY_NAT6` and IPv6 next-hop gateways are not available. One warning is logged, and IPv6 that would have needed NAT is dropped, never sent out un-NATed. IPv6 through a WireGuard upstream that routes the addresses itself (`GATEWAY_NAT6=false`) still works |
-| ip6tables not loaded at all | IPv6 is switched off for the whole container, with a warning |
-| REJECT target | a blocked peer is refused by a `prohibit` routing rule instead — the device still gets an ICMP error at once |
-| next-hop match | the kill switch guards next-hop gateways by interface; see [Gateway Mode](Gateway-Mode#on-the-iptables-backend) |
+A NAS kernel needs a few modules loaded on the host and the tun device: see **[[NAS]]**.
 
 ## 2. Compose file
 

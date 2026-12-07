@@ -21,7 +21,7 @@ Startup is fail-loud: a configuration error stops the container with one `ERROR:
 |---|---|
 | `IPv4 forwarding is disabled and /proc/sys is read-only` | add `sysctls: [net.ipv4.ip_forward=1]` |
 | `cannot create interface wg0 (load the wireguard module ...)` | `modprobe wireguard` on the host, or add `devices: [/dev/net/tun]` for the `wireguard-go` fallback |
-| `no usable firewall: the host kernel has neither nftables nor iptables with ipset` | a NAS kernel: load the modules on the host, see [Getting Started](Getting-Started#on-a-nas-synology-and-similar) |
+| `no usable firewall: the host kernel has neither nftables nor iptables with ipset` | a NAS kernel: load the modules on the host, see [NAS](NAS) |
 | `invalid peer definitions` | the lines above it name the peer and the option |
 | `peer 'x': address … is also this node's address on upstream 'y'` | a cascade with both nodes on the same subnet: give one node a different `VPN_SUBNET` / `IPV6_SUBNET` (see [Exit Nodes and Upstreams#cascades](Exit-Nodes-and-Upstreams#cascades)), or move the peer with `ip=` |
 | `peer 'x': unknown gateway 'y'` | define `y` in `VPN_GATEWAYS`, as an exit node (`y exit=true`) or as `upstreams/y.conf` |

@@ -61,7 +61,7 @@ Kill switch `inet wg_gw` (forward hook, priority −10): per-gateway guards (nex
 | blocked peer | `reject with icmp admin-prohibited` | drop, plus `ip rule … prohibit` (priority `VPN_LOCAL_RULE_PRIO` − 20) for the ICMP error |
 | next-hop gateway guard | `rt nexthop` | outgoing interface, backed by the fallback route and the routing self-check ([Gateway Mode](Gateway-Mode#on-the-iptables-backend)) |
 
-The iptables rules are loaded per table with `iptables-legacy-restore --noflush`, which replaces the image's own chains atomically and leaves every other rule in the namespace alone. Kernel features the iptables backend may find missing (TTL target, IPv6 NAT, ip6tables) are probed at start and degrade with a warning, never silently: see [Getting Started](Getting-Started#on-a-nas-synology-and-similar).
+The iptables rules are loaded per table with `iptables-legacy-restore --noflush`, which replaces the image's own chains atomically and leaves every other rule in the namespace alone. Kernel features the iptables backend may find missing (TTL target, IPv6 NAT, ip6tables) are probed at start and degrade with a warning, never silently: see [[NAS]].
 
 ## Filesystem map
 
