@@ -32,7 +32,7 @@ The image installs WireGuard from Alpine packages rather than building anything 
 
 - `wireguard-tools-wg` — the bare `wg` binary. The image creates interfaces with `ip` + `wg setconf` and reloads peers with `wg syncconf`; it never uses `wg-quick` (nor its bash dependency), see [Architecture and Internals](Architecture-and-Internals#why-no-wg-quick).
 - `wireguard-go` — the userspace fallback for hosts without the kernel module.
-- `libqrencode-tools` renders peer configs as QR codes; `nftables` and `iproute2-minimal` do the firewall and policy routing; `curl` and `bind-tools` serve the health-check probes and DNS re-resolution.
+- `libqrencode-tools` renders peer configs as QR codes; `nftables` and `iproute2-minimal` do the firewall and policy routing (`iptables-legacy` with the `iptables` package's extensions and `ipset` stand in for nftables on kernels without it); `curl` and `bind-tools` serve the health-check probes and DNS re-resolution.
 
 ## Version pinning
 

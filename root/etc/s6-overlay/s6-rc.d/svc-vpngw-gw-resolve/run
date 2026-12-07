@@ -7,7 +7,8 @@
 #  - always, when a dial-out tunnel has a DNS-named Endpoint: re-resolve and
 #    re-set an endpoint whose handshake is older than UPSTREAM_HANDSHAKE_TIMEOUT
 #    (DDNS moved, provider rotated), checked every upstream_check_interval s.
-# Idles when neither applies.
+# Without either, only the routing self-check runs (vpngw-gw-resolve --check),
+# once a minute; the two jobs above end with it too.
 
 set -eu
 
@@ -27,5 +28,8 @@ elif upstreams_have_dns_endpoints; then
         /usr/local/bin/vpngw-gw-resolve --endpoints || true
     done
 else
-    exec sleep infinity
+    while :; do
+        sleep 60
+        /usr/local/bin/vpngw-gw-resolve --check || true
+    done
 fi

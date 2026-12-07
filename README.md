@@ -103,6 +103,7 @@ Grouped by feature; every variable is one line here — the **[Configuration Ref
 | `MTU` | `1420` | `wg0` MTU. |
 | `MSS` | _(unset)_ | Hard TCP MSS cap for forwarded traffic (default: clamp to interface MTU). |
 | `TTL_SET` | _(unset)_ | Rewrite TTL/hop-limit of forwarded traffic on egress (e.g. `64`); hides hops behind this node from traceroutes. |
+| `FIREWALL_BACKEND` | `auto` | `auto` = nftables, or iptables-legacy with ipset on a kernel without nftables (NAS units); `nft` / `iptables` force one. |
 | `PEER_TO_PEER` | `true` | Allow peers to reach each other through `wg0` (peer-to-peer traffic never enters a gateway). |
 
 ### Peers — [details][wiki-peers]
@@ -162,7 +163,7 @@ Grouped by feature; every variable is one line here — the **[Configuration Ref
 
 | Variable | Default | Description |
 |---|---|---|
-| `HEALTH_CHECK_ENABLED` | `false` | `true` = the `HEALTHCHECK` probe checks `wg0`, the listen port and the nft tables. |
+| `HEALTH_CHECK_ENABLED` | `false` | `true` = the `HEALTHCHECK` probe checks `wg0`, the listen port and the firewall rules. |
 | `HEALTH_CHECK_EGRESS` | _(unset)_ | Paths that also gate health: `direct`, gateway names, `default`, `upstreams`, `all` (join with `+`). |
 | `HEALTH_CHECK_URL` | `https://1.1.1.1/…` | URL(s) for the direct probe, `;`-separated. |
 
@@ -179,8 +180,9 @@ Grouped by feature; every variable is one line here — the **[Configuration Ref
 
 ## 📋 Runtime Requirements
 
-- `--cap-add=NET_ADMIN` and `--sysctl net.ipv4.ip_forward=1` — interfaces, routes and nftables; forwarding peer traffic ([details][wiki-config])
+- `--cap-add=NET_ADMIN` and `--sysctl net.ipv4.ip_forward=1` — interfaces, routes and firewall rules; forwarding peer traffic ([details][wiki-config])
 - a kernel with WireGuard support (5.6+ built in, or the `wireguard` module); without it the container falls back to userspace `wireguard-go`, which additionally needs `--device /dev/net/tun` and is slower ([details][wiki-arch])
+- a kernel with nftables, or with iptables and ipset: on a NAS (Synology and similar) the image uses iptables-legacy, after a few modules are loaded on the host ([details][wiki-nas])
 - a published UDP port for `wg0` (`51820` by default), plus one per dial-in exit node ([details][wiki-exits])
 - for IPv6 peers: `--sysctl net.ipv6.conf.all.forwarding=1` and an IPv6-routed Docker network ([details][wiki-config])
 
@@ -235,4 +237,5 @@ MIT — see [LICENSE](LICENSE).
 [wiki-diag]: https://github.com/azinchen/wireguard/wiki/Troubleshooting#network-diagnostic
 [wiki-troubleshoot]: https://github.com/azinchen/wireguard/wiki/Troubleshooting
 [wiki-arch]: https://github.com/azinchen/wireguard/wiki/Architecture-and-Internals
+[wiki-nas]: https://github.com/azinchen/wireguard/wiki/Getting-Started#on-a-nas-synology-and-similar
 [wiki-build]: https://github.com/azinchen/wireguard/wiki/Building-and-CI

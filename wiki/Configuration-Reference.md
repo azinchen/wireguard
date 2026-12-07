@@ -22,7 +22,8 @@ Everything you configure at the container level. Defaults are the in-image defau
 | `WAN_IF` | _(auto)_ | Egress interface, auto-detected from the IPv4 default route (handles macvlan uplinks). |
 | `MTU` | `1420` | MTU of `wg0` and of exit-node interfaces (an upstream conf's own `MTU` wins for that tunnel). Lower to `1340` when peer traffic is carried by a WireGuard upstream and UDP matters. |
 | `MSS` | _(unset)_ | Hard TCP MSS cap (`536`–`65535`) on forwarded SYNs. Unset clamps to each interface's MTU (tunnels: MTU − 40/60). |
-| `TTL_SET` | _(unset)_ | Rewrite the IPv4 TTL / IPv6 hop-limit of forwarded traffic on egress to this value (`1`–`255`), hiding every hop behind this node from client traceroutes. Fatal on an invalid value. `TTL_INC` is reserved and refused. Packets the container sends itself keep their own TTL. |
+| `TTL_SET` | _(unset)_ | Rewrite the IPv4 TTL / IPv6 hop-limit of forwarded traffic on egress to this value (`1`–`255`), hiding every hop behind this node from client traceroutes. Fatal on an invalid value. `TTL_INC` is reserved and refused. Packets the container sends itself keep their own TTL. On the iptables backend with a kernel that has no TTL target (NAS units) the setting is skipped with a warning. |
+| `FIREWALL_BACKEND` | `auto` | Which firewall the image programs. `auto`: nftables where the host kernel has it, otherwise iptables-legacy with ipset. `nft` or `iptables` force one; the container stops if the forced one does not work. See [Architecture and Internals](Architecture-and-Internals#firewall-backends). |
 | `PEER_TO_PEER` | `true` | `false` drops forwarding between peers on `wg0`. |
 
 ## Peers
@@ -112,7 +113,7 @@ Everything you configure at the container level. Defaults are the in-image defau
 
 | Requirement | Why |
 |---|---|
-| `--cap-add=NET_ADMIN` | interfaces, routes, nftables |
+| `--cap-add=NET_ADMIN` | interfaces, routes, firewall rules |
 | `--sysctl net.ipv4.ip_forward=1` | forward peer traffic |
 | `--sysctl net.ipv6.conf.all.forwarding=1` | only when routing IPv6 |
 | `--device /dev/net/tun` | only for the `wireguard-go` fallback on hosts without the kernel module |

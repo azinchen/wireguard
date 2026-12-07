@@ -4,7 +4,7 @@
 # Side-effect-free liveness probe for the Docker HEALTHCHECK instruction.
 # Opt-in: reports healthy unless HEALTH_CHECK_ENABLED=true.
 #   always          wg0 exists and answers, listening on LISTEN_PORT
-#   automatically   nft tables present (forward/NAT, kill switch)
+#   automatically   firewall rules present (forward/NAT, kill switch)
 #   opt-in          HEALTH_CHECK_EGRESS: direct, default, gateway names,
 #                   "upstreams" (handshake freshness), or all
 
@@ -21,8 +21,13 @@ fail() { echo "unhealthy: $*"; exit 1; }
 ip link show "$wg_if" >/dev/null 2>&1 || fail "$wg_if does not exist"
 wg show "$wg_if" listen-port >/dev/null 2>&1 || fail "wg show $wg_if failed"
 [ "$(wg show "$wg_if" listen-port 2>/dev/null)" = "$listen_port" ] || fail "$wg_if is not listening on $listen_port"
-nft list table inet wg >/dev/null 2>&1 || fail "forward/NAT table (inet wg) missing"
-nft list table inet wg_gw >/dev/null 2>&1 || fail "kill-switch table (inet wg_gw) missing"
+if [ "$fw_backend" = "nft" ]; then
+    fw_present nat || fail "forward/NAT table (inet wg) missing"
+    fw_present killswitch || fail "kill-switch table (inet wg_gw) missing"
+else
+    fw_present nat || fail "forward/NAT chain (iptables WG_FWD) missing"
+    fw_present killswitch || fail "kill-switch chain (iptables WG_GW) missing"
+fi
 
 EGRESS_OK=""
 direct_ok() {

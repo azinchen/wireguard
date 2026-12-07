@@ -22,7 +22,7 @@ mkdir -p "$vpngw_state_dir/applied"
 date +%s > "$vpngw_state_dir/started"
 
 # Clean leftovers of a previous run (service restart inside one container life)
-for prio in "$vpn_local_rule_prio" "$vpn_gateway_rule_prio" "$vpn_gateway_peer_rule_prio" "$wg_mark_rule_prio" "$local_gateway_rule_prio"; do
+for prio in "$vpn_block_rule_prio" "$vpn_local_rule_prio" "$vpn_gateway_rule_prio" "$vpn_gateway_peer_rule_prio" "$wg_mark_rule_prio" "$local_gateway_rule_prio"; do
     for fam in -4 -6; do
         n=0
         while [ "$n" -lt 256 ] && ip $fam rule del priority "$prio" 2>/dev/null; do n=$((n + 1)); done
@@ -76,6 +76,8 @@ add_gateway() { # $1 = name, $2 = tok4, $3 = tok6
     [ "$rgw4" = block ] && [ "$rgw6" = block ] && fatal "gateway '$name' blocks both IPv4 and IPv6; it would route nothing"
     idx=$((idx + 1))
     table=$((vpn_gateway_table + idx))
+    # the table's fail-closed end, before its gateway route
+    table_fallback "$table" || fatal "gateway '$name': could not add the fallback route to table $table"
     if gw_is_dev "$rgw4"; then ip route replace default dev "$(gw_dev_of "$rgw4")" table "$table"
     elif [ "$rgw4" != block ]; then ip route replace default via "$rgw4" table "$table"; fi
     if gw_is_dev "$rgw6"; then ip -6 route replace default dev "$(gw_dev_of "$rgw6")" table "$table" || log_error "[$SCRIPT_NAME] Warning: IPv6 route for '$name' failed"
@@ -111,6 +113,7 @@ log "[$SCRIPT_NAME] Local destinations ($vpn_subnet$(ipv6_routed && printf ', %s
 
 # ---- Subnet default for unmapped peers -------------------------------------------
 table="$vpn_gateway_table"
+table_fallback "$table" || fatal "could not add the fallback route to table $table"
 sub4="-"
 case "$vpn_gateway" in
     "")    : ;;
@@ -124,7 +127,9 @@ case "$vpn_gateway" in
            ip route replace default via "$sub4" table "$table" ;;
 esac
 case "$sub4" in
-    -|block) ;;
+    -) ;;
+    block) # nft rejects these packets itself; iptables drops them and this rule sends the answer
+           [ "$fw_backend" = "nft" ] || ip rule add from "$vpn_subnet" iif "$wg_if" prohibit priority "$vpn_gateway_rule_prio" ;;
     *) log "[$SCRIPT_NAME] Unmapped peers: $vpn_subnet via $sub4 (table $table)"
        ip rule add from "$vpn_subnet" lookup "$table" priority "$vpn_gateway_rule_prio" ;;
 esac
@@ -145,7 +150,10 @@ case "$vpn_gateway6" in
             ip -6 route replace default via "$sub6" table "$table" || log_error "[$SCRIPT_NAME] Warning: could not add IPv6 gateway route" ;;
 esac
 case "$sub6" in
-    -|block|direct) ;;
+    direct) ;;
+    -|block) if [ "$fw_backend" != "nft" ] && ipv6_available; then
+                 ip -6 rule add iif "$wg_if" prohibit priority "$vpn_gateway_rule_prio" 2>/dev/null || true
+             fi ;;
     *) ip -6 rule add from "$ipv6_subnet" lookup "$table" priority "$vpn_gateway_rule_prio" || log_error "[$SCRIPT_NAME] Warning: could not add IPv6 policy rule" ;;
 esac
 if [ "$sub6" = "direct" ] && [ "$local_gateway" != "direct" ] && ipv6_available; then
@@ -179,8 +187,12 @@ if [ "$local_gateway" != "direct" ]; then
 fi
 
 # ---- Kill switch -------------------------------------------------------------------
-vpngw_load_killswitch || fatal "kill-switch nft rules failed to load"
-log "[$SCRIPT_NAME] Kill switch installed (table inet wg_gw)"
+vpngw_load_killswitch || fatal "kill-switch rules failed to load"
+if [ "$fw_backend" = "nft" ]; then
+    log "[$SCRIPT_NAME] Kill switch installed (table inet wg_gw)"
+else
+    log "[$SCRIPT_NAME] Kill switch installed (iptables chain WG_GW; next-hop gateways are guarded by interface and by the routing self-check)"
+fi
 
 # FORWARD_FROM clients follow LOCAL_GATEWAY like peers mapped to it
 if [ "$local_gateway" != "direct" ] && [ -s "$state_dir/forward_from4" ] || [ -s "$state_dir/forward_from6" ]; then

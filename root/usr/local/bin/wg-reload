@@ -129,6 +129,9 @@ ip link show "$wg_if" >/dev/null 2>&1 || { log_error "[WG-RELOAD] $wg_if is not 
         fi
     done < "$peers_state"
 
+    # routes of the mapped peers must lead to their gateways (blocks the ones that do not)
+    vpngw_selfcheck || true
+
     # 5. device configs
     peers_write_client_confs
     cp "$peers_state" "$peers_applied"

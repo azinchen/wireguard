@@ -21,6 +21,7 @@ Startup is fail-loud: a configuration error stops the container with one `ERROR:
 |---|---|
 | `IPv4 forwarding is disabled and /proc/sys is read-only` | add `sysctls: [net.ipv4.ip_forward=1]` |
 | `cannot create interface wg0 (load the wireguard module ...)` | `modprobe wireguard` on the host, or add `devices: [/dev/net/tun]` for the `wireguard-go` fallback |
+| `no usable firewall: the host kernel has neither nftables nor iptables with ipset` | a NAS kernel: load the modules on the host, see [Getting Started](Getting-Started#on-a-nas-synology-and-similar) |
 | `invalid peer definitions` | the lines above it name the peer and the option |
 | `peer 'x': address … is also this node's address on upstream 'y'` | a cascade with both nodes on the same subnet: give one node a different `VPN_SUBNET` / `IPV6_SUBNET` (see [Exit Nodes and Upstreams#cascades](Exit-Nodes-and-Upstreams#cascades)), or move the peer with `ip=` |
 | `peer 'x': unknown gateway 'y'` | define `y` in `VPN_GATEWAYS`, as an exit node (`y exit=true`) or as `upstreams/y.conf` |
@@ -39,7 +40,8 @@ Startup is fail-loud: a configuration error stops the container with one `ERROR:
 - `network-diagnostic --explain <peer>` shows the exit and the rules. An exit whose probe says `UNREACHABLE` is down: with the kill switch that is the **expected** result (no leak), fix the upstream.
 - Exit node (`exit=true`): the exit device must forward and **NAT** packets from our transfer address (the comment block in its config says how). A handshake alone (`peer-report` says online) is not enough.
 - IPv6 "blocked by config": normal when the exit has no IPv6; devices fall back to IPv4. `VPN_GATEWAY6=direct` keeps IPv6 on the ISP for unmapped peers (exposes their real IPv6).
-- A `block` reject or a missing `forward` accept: `nft list table inet wg_gw` and `nft list table inet wg`.
+- A `block` reject or a missing `forward` accept: `nft list table inet wg_gw` and `nft list table inet wg` (iptables backend: `iptables-legacy -S WG_GW`, `iptables-legacy -S WG_FWD`).
+- A line `'<peer>' is mapped to gateway '<gw>' but its route leads elsewhere; blocking it` in the log: the routing self-check found the peer's policy rule or route changed from outside. `wg-reload` restores it.
 
 ## DNS-named gateways and endpoints
 
@@ -54,7 +56,7 @@ A sidecar restarted with a new address, or a DDNS endpoint moved: `network-diagn
 ```bash
 docker exec wireguard wg show                       # all interfaces, handshakes, transfer
 docker exec wireguard ip rule; docker exec wireguard ip route show table 101
-docker exec wireguard nft list ruleset
+docker exec wireguard nft list ruleset              # iptables backend: iptables-legacy-save; ipset list
 docker exec wireguard cat /run/wireguard/peers.def  # the normalized peer records
 docker exec wireguard cat /run/wireguard/vpngw/gateways /run/wireguard/vpngw/subnet
 ```
