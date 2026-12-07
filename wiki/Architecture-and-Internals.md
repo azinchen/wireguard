@@ -44,7 +44,7 @@ Source policy routing keyed on peer addresses (static, so installed at boot and 
 - rule prio `1000`: `from VPN_SUBNET lookup 100` for the subnet default (or `lookup main` in sidecar mode)
 - rule prio `700`: `fwmark 0xca6c lookup main` — WireGuard's own encrypted UDP always uses the main table, ahead of every source rule (`WG_MARK_RULE_PRIO`)
 - rule prio `1100`: `iif lo lookup <table>` for `LOCAL_GATEWAY`
-- tables `101, 102, …`: one per named gateway, `default via <next-hop>` or `default dev wg-<name>`, each closed by `unreachable default metric 4294967295` so a table that lost its route never falls through to `main`
+- tables `101, 102, …`: one per named gateway, `default via <next-hop>` or `default dev wg-<name>`, each closed by `unreachable default metric 4294967294` so a table that lost its route never falls through to `main`
 
 Kill switch `inet wg_gw` (forward hook, priority −10): per-gateway guards (next-hop guard or interface guard), `direct`/`block` sets, the subnet default guard; in sidecar mode also `output`/`input` chains with policy drop. A `postrouting` NAT chain masquerades `IPV6_SUBNET` sources heading to an IP next-hop gateway on `WAN_IF` (selected by the same per-gateway sets, so `direct` peers stay under `IPV6_NAT`).
 

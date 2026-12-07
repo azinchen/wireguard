@@ -181,7 +181,10 @@ case "$vpn_local_rule_prio" in
     *) vpn_block_rule_prio=$((vpn_local_rule_prio - 20)) ;;
 esac
 # Metric of the fail-closed route every gateway table ends in
-fallback_metric=4294967295
+# Not 4294967295: on old kernels (4.4) every IPv6 table holds the kernel's own
+# null route at that metric, and replacing it corrupts the table - the kernel
+# panics when the namespace is cleaned up.
+fallback_metric=4294967294
 
 # IPv6 masquerading available (always with nft; iptables: the ip6 nat table)
 fw_nat6() { [ "$fw_backend" = "nft" ] || [ "$(cat "$state_dir/fw_nat6" 2>/dev/null)" = "1" ]; }
@@ -269,10 +272,12 @@ gw_egress_dev() {
 # gone (its interface was re-attached, a replace failed) the lookup stops here
 # with "unreachable" instead of falling through to the main table.
 table_fallback() { # $1 = table
-    ip route replace unreachable default metric "$fallback_metric" table "$1" 2>/dev/null || return 1
-    if ipv6_available; then
-        ip -6 route replace unreachable default metric "$fallback_metric" table "$1" 2>/dev/null || return 1
-    fi
+    # added, never replaced: "replace" may take the place of another route on old kernels
+    for _tf_f in -4 -6; do
+        [ "$_tf_f" = "-4" ] || ipv6_available || continue
+        ip "$_tf_f" route show table "$1" 2>/dev/null | grep -q "^unreachable default.* metric $fallback_metric" && continue
+        ip "$_tf_f" route add unreachable default metric "$fallback_metric" table "$1" 2>/dev/null || return 1
+    done
     return 0
 }
 

@@ -81,7 +81,7 @@ The policy routes already force peer traffic to its exit; `table inet wg_gw` mak
 
 Two more layers work below the firewall, on every host:
 
-- **Fallback route.** Every gateway table ends in `unreachable default metric 4294967295`. If the gateway's own route disappears, the lookup ends there with an ICMP error instead of falling through to the main table.
+- **Fallback route.** Every gateway table ends in `unreachable default metric 4294967294`. If the gateway's own route disappears, the lookup ends there with an ICMP error instead of falling through to the main table.
 - **Routing self-check.** After every reload and re-resolve, and once a minute, the image asks the kernel where each mapped peer's traffic would go (`ip route get … from <peer> iif wg0`). A peer whose answer is not its gateway is blocked and one line is logged (`'alice' is mapped to gateway 'nl' but its route leads elsewhere`); `wg-reload` or a restart puts it back. `vpngw-gw-resolve --check` runs the check by hand.
 
 ### On the iptables backend
