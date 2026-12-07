@@ -6,6 +6,7 @@
 - [[Getting Started]]
 - [[Peers]]
 - [[Configuration Reference]]
+- [[NAS]]
 
 **Routing**
 - [[Gateway Mode]]
