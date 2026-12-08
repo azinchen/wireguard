@@ -264,7 +264,10 @@ fw_present() {
 
 # Interface a packet to an address leaves through ($1 = -4|-6, $2 = address)
 gw_egress_dev() {
-    ip "$1" route get "$2" 2>/dev/null \
+    # Looked up as WireGuard's own packets are (fwmark -> main table): in sidecar
+    # mode a plain local lookup answers with the LOCAL_GATEWAY tunnel, which is
+    # not the interface a next-hop gateway sits on.
+    ip "$1" route get "$2" mark "$wg_fwmark" 2>/dev/null \
         | awk '{for (i = 1; i < NF; i++) if ($i == "dev") {print $(i + 1); exit}}'
 }
 
