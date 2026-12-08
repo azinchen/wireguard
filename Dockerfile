@@ -114,19 +114,28 @@ LABEL org.opencontainers.image.title="WireGuard VPN Docker container" \
 # Every package is pinned to an exact version. scripts/update-apk-versions.sh
 # keeps the pins current and, when Alpine's architectures disagree on a
 # version, writes one pin per architecture on the package's line.
-RUN apk --no-cache --no-progress add \
-    wireguard-tools-wg=1.0.20260223-r1 \
-    wireguard-go=0.0.20250522-r11 \
-    iproute2-minimal=7.3.0-r0 \
-    nftables=1.1.7-r1 \
-    iptables=1.8.13-r0 \
-    iptables-legacy=1.8.13-r0 \
-    ipset=7.24-r0 \
-    libqrencode-tools=4.1.1-r3 \
-    bind-tools=9.20.30-r1 \
-    curl=8.23.0-r0 \
-    ca-certificates=20261020-r0 \
-    tzdata=2026f-r0
+# Security fixes for packages that come with the base image (busybox, OpenSSL,
+# zlib) go between the first two echo lines, as an `apk add` of their own:
+#     apk --no-cache --no-progress add \
+#         busybox=1.38.0-r10 \
+#         && \
+# They share this step's layer, and the Alpine bump empties that section: a
+# new base image already contains the fixes. Keep the echo lines as they are.
+RUN echo "**** install security fix packages ****" && \
+    echo "**** install mandatory packages ****" && \
+    apk --no-cache --no-progress add \
+        wireguard-tools-wg=1.0.20260223-r1 \
+        wireguard-go=0.0.20250522-r11 \
+        iproute2-minimal=7.3.0-r0 \
+        nftables=1.1.7-r1 \
+        iptables=1.8.13-r0 \
+        iptables-legacy=1.8.13-r0 \
+        ipset=7.24-r0 \
+        libqrencode-tools=4.1.1-r3 \
+        bind-tools=9.20.30-r1 \
+        curl=8.23.0-r0 \
+        ca-certificates=20261020-r0 \
+        tzdata=2026f-r0
 
 # One COPY to bring everything in
 COPY --from=rootfs /rootfs/ /
