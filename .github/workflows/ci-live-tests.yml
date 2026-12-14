@@ -65,7 +65,7 @@ jobs:
           request() {
             jq -cn --arg branch "$1" --arg sha "$SHA" --arg pr "$PR" --arg title "$title" \
               '{branch: $branch, message: $title[0:120],
-                variables: ({WG_SHA: $sha} + (if $pr == "" then {} else {WG_PR: $pr} end))}' |
+                variables: ({SRC_SHA: $sha} + (if $pr == "" then {} else {SRC_PR: $pr} end))}' |
             curl -fs -m 30 "${@:2}" -X POST "$WOODPECKER_URL/api/repos/$repo/pipelines" \
               -H "Authorization: Bearer $WOODPECKER_TOKEN" -H "Content-Type: application/json" \
               -d @- -o /dev/null
