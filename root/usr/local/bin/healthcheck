@@ -68,11 +68,13 @@ if [ -n "$health_check_egress" ]; then
                 case "${_s4:--}" in -|block) _s4="block" ;; esac
                 case "${_s6:--}" in -|block|direct) _s6="block" ;; esac
                 [ "$_s4$_s6" = "blockblock" ] && fail "HEALTH_CHECK_EGRESS lists 'default' but no default gateway routes anything"
+                probe_lock || fail "another health check is still probing (waited ${PROBE_LOCK_WAIT}s)"
                 probe_arm || fail "could not install the probe chain"
                 gateway_ok default "$vpn_gateway_table" "$_s4" "$_s6" ;;
             *)
                 _line="$(gw_line "$_p")"
                 [ -n "$_line" ] || fail "HEALTH_CHECK_EGRESS lists unknown gateway '$_p'"
+                probe_lock || fail "another health check is still probing (waited ${PROBE_LOCK_WAIT}s)"
                 probe_arm || fail "could not install the probe chain"
                 gateway_ok "$_p" "$(echo "$_line" | awk '{ print $2 }')" "$(echo "$_line" | awk '{ print $3 }')" "$(echo "$_line" | awk '{ print $4 }')" ;;
         esac
