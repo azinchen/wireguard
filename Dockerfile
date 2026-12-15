@@ -133,7 +133,7 @@ RUN echo "**** install security fix packages ****" && \
         ipset=7.24-r0 \
         libqrencode-tools=4.1.1-r3 \
         bind-tools=9.20.30-r1 \
-        curl=8.23.0-r0 \
+        curl=8.24.0-r0 \
         ca-certificates=20261020-r0 \
         tzdata=2026f-r0
 
