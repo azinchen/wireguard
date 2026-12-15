@@ -24,3 +24,5 @@ healthy: wg0 up, 5 peer(s), 2 online; egress ok: direct,mullvad
 ```
 
 Gateway probes use a dedicated fwmark/table/priority (`wg_health` / `0xd1a7` / 791) so a manual `network-diagnostic` run never collides with a probe. `HEALTH_CHECK_URL` (`;`-separated) is used for the direct probe only; gateway probes use `1.1.1.1` by address.
+
+Only one health check probes gateways at a time. A second run, for example `docker exec <container> healthcheck` while Docker's own check is under way, waits up to 10 seconds for the first to finish and then reports `unhealthy: another health check is still probing`. The same holds for two `network-diagnostic` runs.
